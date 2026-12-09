@@ -270,6 +270,11 @@ def lint(src: str, extra_functions: list[str] | None = None) -> dict:
     for nd in _iter_lists(tree):
         h = _head(nd)
         if h is None:
+            if (id(nd) not in binding_ids and not nd.quoted and nd.children
+                    and nd.children[0].kind in ("str", "num")):
+                first = nd.children[0]
+                errors.append(f"dòng {nd.line}: danh sách bắt đầu bằng hằng {first.value!r} sẽ bị AutoLISP coi là lời "
+                              "gọi hàm (lỗi bad function) - dùng (list ...) hoặc thêm dấu '")
             continue
         if id(nd) in binding_ids:
             continue

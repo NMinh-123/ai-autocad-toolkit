@@ -25,6 +25,42 @@ class LispError(Exception):
     pass
 
 
+def _unescape(raw: str) -> str:
+    """Escape của chuỗi AutoLISP: \\\\ \\" \\n \\r \\t \\e."""
+    out, i = [], 0
+    m = {"n": "\n", "r": "\r", "t": "\t", "e": "\x1b", '"': '"', "\\": "\\"}
+    while i < len(raw):
+        if raw[i] == "\\" and i + 1 < len(raw):
+            out.append(m.get(raw[i + 1], raw[i + 1]))
+            i += 2
+        else:
+            out.append(raw[i])
+            i += 1
+    return "".join(out)
+
+
+def prin1(v) -> str:
+    """Định dạng giá trị như prin1 của AutoLISP (để đọc lại được bằng lisp_io.parse_value)."""
+    if v is None or v == []:
+        return "nil"
+    if v is True:
+        return "T"
+    if isinstance(v, bool):
+        return "nil"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        s = repr(v)
+        return s if ("." in s or "e" in s) else s + ".0"
+    if isinstance(v, str):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    if isinstance(v, tuple) and len(v) == 2 and not isinstance(v[1], (list, tuple)):
+        return f"({prin1(v[0])} . {prin1(v[1])})"
+    if isinstance(v, (list, tuple)):
+        return "(" + " ".join(prin1(x) for x in v) + ")"
+    return f"<{type(v).__name__}>"
+
+
 class _Fn:
     def __init__(self, name, params, locals_, body, env_fn):
         self.name, self.params, self.locals, self.body = name, params, locals_, body
@@ -102,7 +138,7 @@ class FakeBackend:
             f = float(nd.value)
             return int(f) if f.is_integer() and "." not in nd.value and "e" not in nd.value.lower() else f
         if k == "str":
-            return nd.value.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
+            return _unescape(nd.value)
         if k == "sym":
             return self._lookup(nd.value)
         if not nd.children:
@@ -151,7 +187,11 @@ class FakeBackend:
                 "function", "and", "or"}
 
     def _sf_quote(self, a):
-        return self._datum(a[0])
+        nd = a[0]
+        # '(lambda (x) ...) là hàm, dùng được với mapcar/apply như trong AutoLISP
+        if nd.kind == "list" and nd.children and nd.children[0].kind == "sym" and nd.children[0].value == "lambda":
+            return self._sf_lambda(nd.children[1:])
+        return self._datum(nd)
 
     def _datum(self, nd):
         if nd.kind == "list":
@@ -309,6 +349,8 @@ class FakeBackend:
         def tblsearch(table, name):
             if table.upper() == "LAYER":
                 return [("2", name)] if name in self.doc.layers else None
+            if table.upper() == "STYLE":
+                return [("2", name)] if name in self.doc.styles else None
             if table.upper() == "LTYPE":
                 return [("2", name)] if name in self.doc.linetypes else None
             return None
@@ -317,15 +359,15 @@ class FakeBackend:
         def catch_all(f, args=None):
             try:
                 return self._apply(f, list(args or []))
-            except LispError as e:
-                return ("__error__", str(e))
+            except Exception as e:  # noqa: BLE001 - như vl-catch-all-apply: bắt mọi lỗi
+                return ("__error__", str(e) if isinstance(e, LispError) else f"{type(e).__name__}: {e}")
         self._b = b = {
             "+": add, "-": sub, "*": mul, "/": div, "1+": lambda x: x + 1, "1-": lambda x: x - 1,
             "=": cmp(lambda a, c: a == c), "/=": cmp(lambda a, c: a != c), "<": cmp(lambda a, c: a < c),
             ">": cmp(lambda a, c: a > c), "<=": cmp(lambda a, c: a <= c), ">=": cmp(lambda a, c: a >= c),
             "abs": abs, "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "atan": math.atan2 if False else math.atan,
             "fix": lambda x: int(x), "float": float, "max": max, "min": min, "rem": lambda a, c: a % c,
-            "list": lambda *v: list(v), "cons": lambda a, l: (a, l) if not isinstance(l, list) else [a] + l,
+            "list": lambda *v: list(v), "cons": lambda a, l: [a] if l is None else ([a] + l if isinstance(l, list) else (a, l)),
             "car": lambda l: l[0] if l else None, "cdr": lambda l: (l[1] if isinstance(l, tuple) else (l[1:] or None)) if l else None,
             "cadr": lambda l: l[1], "caddr": lambda l: l[2], "nth": lambda i, l: l[i] if l and i < len(l) else None,
             "length": lambda l: len(l or []), "append": lambda *v: [x for l in v for x in (l or [])],
@@ -337,7 +379,6 @@ class FakeBackend:
             "strcat": lambda *v: "".join(v), "itoa": lambda x: str(int(x)), "rtos": rtos, "atoi": lambda s: int(float(s)),
             "atof": float, "strlen": len, "strcase": lambda s, low=None: s.lower() if low else s.upper(),
             "substr": lambda s, st, ln=None: s[st - 1:(st - 1 + ln) if ln else None],
-            "vl-princ-to-string": str, "vl-prin1-to-string": repr,
             "polar": polar, "distance": lambda a, c: math.dist(a[:2], c[:2]),
             "angle": lambda a, c: math.atan2(c[1] - a[1], c[0] - a[0]),
             "princ": princ, "prin1": princ, "print": princ, "prompt": princ, "terpri": lambda: None,
@@ -362,7 +403,143 @@ class FakeBackend:
             # cầu nối
             "ai:bridge-entities": self._bridge_entities,
         }
+        b.update(self._extra_builtins(tb))
         return b
+
+    # ---------------------------------------------------------------- hàm bổ sung để chạy ai_bridge.lsp / ai_std.lsp thật
+    def _extra_builtins(self, tb):
+        import fnmatch
+
+        def lisp_open(path, mode, enc=None):
+            m = {"r": "r", "w": "w", "a": "a"}.get(str(mode).lower())
+            if m is None:
+                return None
+            try:
+                return open(path, m, encoding="utf-8" if enc else "mbcs" if os.name == "nt" else "utf-8",
+                            errors="replace", newline="\r\n" if m != "r" else None)
+            except OSError:
+                return None
+
+        def write_line(s, f=None):
+            if f is None:
+                self.prompts.append(str(s))
+            else:
+                f.write(str(s) + "\n")
+            return s
+
+        def read_line(f=None):
+            line = f.readline() if f else ""
+            return line.rstrip("\r\n") if line else None
+
+        def rename(a, b):
+            try:
+                if os.path.exists(b):
+                    return None          # như AutoLISP: không ghi đè
+                os.rename(a, b)
+                return True
+            except OSError:
+                return None
+
+        def mkdir(d):
+            try:
+                os.mkdir(d)
+                return True
+            except OSError:
+                return None
+
+        def dirfiles(d=None, pat="*", flag=0):
+            try:
+                names = os.listdir(d or ".")
+            except OSError:
+                return None
+            full = lambda n: os.path.join(d or ".", n)  # noqa: E731
+            if flag == 1:
+                names = [n for n in names if os.path.isfile(full(n))]
+            elif flag == -1:
+                names = [n for n in names if os.path.isdir(full(n))]
+            return [n for n in sorted(names) if fnmatch.fnmatch(n.lower(), str(pat).lower())] or None
+
+        def ssget(*v):
+            mode = next((x for x in v if isinstance(x, str)), None)
+            flt = next((x for x in v if isinstance(x, list)), None) or []
+            if mode is None or mode.upper().lstrip("_") != "X":
+                raise LispError("FakeBackend: ssget chỉ hỗ trợ chế độ \"_X\"")
+            want = {}
+            for it in flt:
+                if isinstance(it, (tuple, list)) and len(it) >= 2:
+                    want[it[0]] = it[1]
+            out = []
+            for e in self.msp:
+                if 8 in want and e.dxf.layer.upper() != str(want[8]).upper():
+                    continue
+                if 0 in want and not any(fnmatch.fnmatchcase(e.dxftype(), p) for p in str(want[0]).upper().split(",")):
+                    continue
+                out.append(e.dxf.handle)
+            return out or None
+
+        def entget(h):
+            e = self.doc.entitydb.get(h)
+            if e is None:
+                return None
+            return [(-1, h), (0, e.dxftype()), (5, h), (8, e.dxf.layer)]
+
+        def getbbox(obj, mn_sym, mx_sym):
+            from ezdxf import bbox
+            b = bbox.extents([self.doc.entitydb[obj]], fast=True)
+            if not b.has_data:
+                raise LispError("không tính được khung bao")
+            self._set(mn_sym, list(b.extmin))
+            self._set(mx_sym, list(b.extmax))
+            return None
+
+        def entmod(lst):
+            d = {it[0]: it[1] for it in lst if isinstance(it, (tuple, list)) and len(it) == 2}
+            e = self.doc.entitydb.get(d.get(-1))
+            if e is None:
+                return None
+            if 8 in d:
+                if d[8] not in self.doc.layers:
+                    self.doc.layers.add(d[8])
+                e.dxf.layer = d[8]
+            return lst
+
+        def getstring(*v):
+            q = os.environ.get("AI_CAD_FAKE_STRINGS", "")
+            items = [s for s in q.split("|") if s]
+            if not items:
+                return ""
+            os.environ["AI_CAD_FAKE_STRINGS"] = "|".join(items[1:])
+            return items[0]
+
+        def load(path, *a):
+            with open(path, encoding="utf-8-sig") as f:
+                nodes = parse(f.read())
+            val = None
+            for nd in nodes:
+                val = self._eval(nd)
+            return val
+
+        noop = lambda *a: True  # noqa: E731
+        return {
+            "getenv": lambda n: os.environ.get(n), "vl-mkdir": mkdir, "open": lisp_open,
+            "close": lambda f: f.close() if f else None, "write-line": write_line, "read-line": read_line,
+            "vl-file-rename": rename, "vl-directory-files": dirfiles, "findfile": lambda p: p if os.path.exists(p) else None,
+            "vl-filename-base": lambda p: os.path.splitext(os.path.basename(p))[0],
+            "vl-prin1-to-string": prin1, "vl-princ-to-string": lambda v: v if isinstance(v, str) else prin1(v),
+            "vl-catch-all-error-p": lambda r: tb(isinstance(r, tuple) and len(r) == 2 and r[0] == "__error__"),
+            "ssget": ssget, "sslength": lambda ss: len(ss or []), "ssname": lambda ss, i: ss[int(i)] if ss and i < len(ss) else None,
+            "entget": entget, "entmod": entmod, "entupd": lambda e: e,
+            "vlax-ename->vla-object": lambda e: e, "vlax-vla-object->ename": lambda o: o,
+            "vla-getboundingbox": getbbox, "vlax-safearray->list": lambda v: v,
+            "vlax-get-acad-object": lambda: "ACAD", "vla-get-activedocument": lambda a: "DOC",
+            "vla-startundomark": lambda d: setattr(self, "undo_groups", self.undo_groups + 1) or None,
+            "vla-endundomark": lambda d: None, "getstring": getstring, "load": load,
+            "cadddr": lambda l: l[3], "cdddr": lambda l: l[3:] or None, "cddr": lambda l: l[2:] or None,
+            "caar": lambda l: l[0][0], "cdar": lambda l: l[0][1:] if isinstance(l[0], list) else l[0][1],
+            "redraw": noop, "graphscr": noop,
+            "subst": lambda new, old, lst: [new if (x == old or (isinstance(x, (list, tuple)) and isinstance(old, (list, tuple))
+                                                                 and list(x) == list(old))) else x for x in (lst or [])],
+        }
 
     def _scripted_number(self, v):
         raise LispError("getreal/getint: backend giả lập không có bàn phím; hãy truyền số trực tiếp")
@@ -408,6 +585,10 @@ class FakeBackend:
             if d[2] not in self.doc.layers:
                 self.doc.layers.add(d[2], color=int(d.get(62, 7)))
             return d[2]
+        if t == "STYLE":
+            if d[2] not in self.doc.styles:
+                self.doc.styles.new(d[2], dxfattribs={"font": str(d.get(3, "txt"))})
+            return d[2]
         lay = d.get(8, self.sysvars["CLAYER"])
         if lay not in self.doc.layers:
             self.doc.layers.add(lay)
@@ -418,6 +599,8 @@ class FakeBackend:
         elif t == "CIRCLE":
             e = self.msp.add_circle(p2(d[10]), float(d[40]), dxfattribs=a)
         elif t == "TEXT":
+            if 7 in d:
+                a["style"] = d[7]
             e = self.msp.add_text(str(d[1]), height=float(d.get(40, 2.5)), dxfattribs=a)
             e.set_placement(p2(d[10]))
         elif t == "LWPOLYLINE":

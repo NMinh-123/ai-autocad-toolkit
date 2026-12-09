@@ -136,6 +136,8 @@ def serve(agent: Agent, poll: float = 0.4):
 
 
 def main():
+    from .paths import ensure_utf8_stdio
+    ensure_utf8_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", help="chạy một yêu cầu rồi thoát")
     a = ap.parse_args()

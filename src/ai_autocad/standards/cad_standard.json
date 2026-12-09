@@ -26,6 +26,7 @@
     "TEXT": "S-ANNO-TEXT", "CHU": "S-ANNO-TEXT", "GHI CHU": "S-ANNO-TEXT",
     "HATCH": "S-HATC", "KHUNG TEN": "G-TTLB", "KHUNG": "G-TTLB"
   },
+  "text_style": {"name": "AI-VN", "font": "arial.ttf"},
   "ignore_layers": ["0", "Defpoints"],
   "text_heights_paper_mm": [1.8, 2.0, 2.5, 3.0, 3.5, 5.0, 7.0],
   "scales": [1, 10, 20, 25, 50, 100, 200],

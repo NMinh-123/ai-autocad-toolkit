@@ -16,12 +16,15 @@ def _setup(doc):
     for name, a in LAYERS.items():
         if name not in doc.layers:
             doc.layers.add(name, color=a["color"], lineweight=a["lineweight"])
+    if "AI-VN" not in doc.styles:
+        doc.styles.new("AI-VN", dxfattribs={"font": "arial.ttf"})   # có đủ dấu tiếng Việt
     style = doc.dimstyles.duplicate_entry("Standard", "AI_MM") if "AI_MM" not in doc.dimstyles else doc.dimstyles.get("AI_MM")
     style.dxf.dimtxt = 200
     style.dxf.dimasz = 150
     style.dxf.dimexe = 80
     style.dxf.dimexo = 80
     style.dxf.dimdec = 0
+    style.dxf.dimtxsty = "AI-VN"
 
 
 def _wall_segments(r: dict, openings: list[dict]):
@@ -85,7 +88,7 @@ def build_dxf(spec: dict, path: str) -> str:
         cx, cy = r["x"] + r["w"] / 2, r["y"] + r["h"] / 2
         area = r["w"] * r["h"] / 1e6
         msp.add_mtext(f"{r['name']}\\P{area:.1f} m²",
-                      dxfattribs={"layer": "A-AREA-IDEN", "char_height": 250, "insert": (cx, cy),
+                      dxfattribs={"layer": "A-AREA-IDEN", "char_height": 250, "insert": (cx, cy), "style": "AI-VN",
                                   "attachment_point": 5})
 
     for d in spec["doors"]:
@@ -102,10 +105,10 @@ def build_dxf(spec: dict, path: str) -> str:
         minx = min(r["x"] for r in rooms)
         miny = min(r["y"] for r in rooms)
         msp.add_mtext("\\P".join(["GHI CHÚ:"] + spec["notes"]),
-                      dxfattribs={"layer": "A-ANNO-NOTE", "char_height": 180,
+                      dxfattribs={"layer": "A-ANNO-NOTE", "char_height": 180, "style": "AI-VN",
                                   "insert": (minx, miny - 2500)})
-    msp.add_text(spec["title"], height=400,
-                 dxfattribs={"layer": "A-ANNO-NOTE"}).set_placement(
+    msp.add_text(spec["title"], height=350,
+                 dxfattribs={"layer": "A-ANNO-NOTE", "style": "AI-VN"}).set_placement(
         (min(r["x"] for r in rooms), max(r["y"] + r["h"] for r in rooms) + 1800))
     doc.saveas(path)
     return path

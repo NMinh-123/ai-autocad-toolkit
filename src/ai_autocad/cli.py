@@ -17,7 +17,7 @@ import shutil
 import sys
 
 from . import __version__
-from .paths import LISP_DIR, PKG_DIR, default_out_dir
+from .paths import LISP_DIR, PKG_DIR, default_out_dir, ensure_utf8_stdio
 
 
 def _p(*a):
@@ -150,6 +150,7 @@ def cmd_example(a):
 
 
 def main(argv=None) -> int:
+    ensure_utf8_stdio()
     ap = argparse.ArgumentParser(prog="ai-autocad", description="AI cho AutoCAD: MCP + LLM + LISP")
     ap.add_argument("--version", action="version", version=f"ai-autocad {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)

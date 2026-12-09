@@ -4,7 +4,7 @@
 
 <img src="docs/images/nha_pho_5x12.png" alt="Bản vẽ mặt bằng nhà phố 5x12m do kit sinh ra" width="320" align="right">
 
-> Trạng thái: **0.1.0, thử nghiệm.** Mọi tính năng đã chạy thử trên backend AutoCAD giả lập. Riêng phần điều khiển AutoCAD thật qua COM (Windows) **chưa được kiểm thử trên AutoCAD thật**. Hãy thử trên bản sao bản vẽ trước.
+> Trạng thái: **0.1.1, thử nghiệm.** Đã kiểm thử: Linux (45/45, AutoCAD giả lập); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + ZWCAD 2026 thật qua COM (19/19, gồm cả 16 tool MCP)**. **Chưa kiểm thử với AutoCAD (Autodesk) thật.** Hãy thử trên bản sao bản vẽ trước.
 
 ---
 
@@ -119,6 +119,8 @@ ai-autocad draw --prompt "Nhà phố 5x12m: khách, bếp, 2 ngủ, WC" --out ou
 | `AI_CAD_OUT` | Thư mục đầu ra của MCP server | `~/ai_cad_out` |
 | `AI_CAD_STANDARD` | File tiêu chuẩn CAD JSON của công ty | tiêu chuẩn mẫu đi kèm |
 | `AI_CAD_ALLOW_UI` | `1` để cho AI dùng chuột/phím thật | tắt |
+| `AI_CAD_PROGID` | ProgID COM của phần mềm CAD. Đã thử `ZWCAD.Application`; GstarCAD, BricsCAD... chưa thử | `AutoCAD.Application` |
+| `AI_CAD_LISP_DIR` | Thư mục chứa `ai_std.lsp`/`ai_bridge.lsp` (job tự nạp vào bản vẽ chưa có) | `~/ai_cad` |
 | `AI_CAD_MODEL` | Model Claude cho agent | `claude-opus-5-5` |
 | `ANTHROPIC_API_KEY` | Khoá API cho `ai-autocad-agent` và `draw --prompt` | |
 
@@ -141,6 +143,20 @@ src/ai_autocad/
 ├── standards/           tiêu chuẩn CAD mẫu (layer, màu, cỡ chữ, alias)
 └── examples/            spec mẫu, LISP mẫu (tốt/xấu), DXF giả lập
 ```
+
+## Kiểm thử
+
+```bash
+python tests/test_kit.py                       # mọi hệ điều hành, AutoCAD giả lập
+```
+```bash
+python tests\windows\run_windows_tests.py      # Windows: AutoCAD COM giả lập (tests/windows/fake_acad_com.py)
+```
+```bash
+python tests\windows\run_real_autocad.py       # Windows + CAD thật; ZWCAD: đặt AI_CAD_PROGID=ZWCAD.Application
+```
+
+Hai lệnh Windows phải chạy trong phiên desktop (không chạy qua SSH/dịch vụ), vì COM giữa các tiến trình, cửa sổ và chụp màn hình đều gắn với phiên đăng nhập.
 
 ## Giới hạn
 

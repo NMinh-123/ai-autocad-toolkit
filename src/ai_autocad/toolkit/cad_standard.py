@@ -131,13 +131,15 @@ def _lsp_str(s: str) -> str:
 def build_std_lisp(path: str, std: dict | None = None) -> str:
     """Sinh ai_std.lsp: các hàm an toàn, dùng đúng layer chuẩn, cho LISP do AI viết gọi tới."""
     std = std or load_standard()
+    ts = std.get("text_style", {"name": "AI-VN", "font": "arial.ttf"})
+    style_q, font_q = _lsp_str(ts["name"]), _lsp_str(ts["font"])
     table = "\n".join(
         f"    ({_lsp_str(n)} {s['color']} {_lsp_str(s['linetype'])} {s['lineweight']})"
         for n, s in std["layers"].items())
     src = f""";; ai_std.lsp - THƯ VIỆN CHUẨN CHO LISP DO AI VIẾT (sinh từ {os.path.basename(DEFAULT_STANDARD)})
 ;; Nạp 1 lần qua Startup Suite (APPLOAD > Contents). Không sửa tay: sửa JSON rồi sinh lại.
 (vl-load-com)
-(setq ai:*std-layers* (list
+(setq ai:*std-layers* '(
 {table}
 ))
 
@@ -175,6 +177,14 @@ def build_std_lisp(path: str, std: dict | None = None) -> str:
       (car d))
     (progn (ai:msg (strcat "Layer '" name "' không có trong tiêu chuẩn, dùng layer hiện hành")) (getvar "CLAYER"))))
 
+;; Kiểu chữ TrueType có đủ dấu tiếng Việt (font SHX mặc định như txt.shx thiếu ế, ă, ư, Đ...).
+(defun ai:vn-style ( / )
+  (if (not (tblsearch "STYLE" {style_q}))
+    (entmake (list '(0 . "STYLE") '(100 . "AcDbSymbolTableRecord") '(100 . "AcDbTextStyleTableRecord")
+                   (cons 2 {style_q}) '(70 . 0) '(40 . 0.0) '(41 . 1.0) '(50 . 0.0) '(71 . 0) '(42 . 2.5)
+                   (cons 3 {font_q}) '(4 . ""))))
+  {style_q})
+
 (defun ai:std-layer (name) (if (assoc (strcase name) ai:*std-layers*) T nil))
 
 (defun ai:line (p1 p2 lay)
@@ -190,7 +200,8 @@ def build_std_lisp(path: str, std: dict | None = None) -> str:
 
 ;; h_paper: chiều cao chữ khi in (mm); scale: tỉ lệ bản vẽ (vd 25 cho 1/25)
 (defun ai:text (p s h_paper scale lay)
-  (entmakex (list '(0 . "TEXT") (cons 8 (ai:layer lay)) (cons 10 p) (cons 40 (* h_paper scale)) (cons 1 s))))
+  (entmakex (list '(0 . "TEXT") (cons 8 (ai:layer lay)) (cons 7 (ai:vn-style)) (cons 10 p)
+                  (cons 40 (* h_paper scale)) (cons 1 s))))
 
 (defun ai:dim (p1 p2 pdim lay / old)
   (setq old (getvar "CLAYER"))
@@ -219,7 +230,7 @@ def build_fix_lisp(report: dict, path: str, cmd: str = "AIFIXLAYER") -> tuple[st
 ;; Layer cũ được giữ nguyên (không xoá); xem lại rồi tự PURGE nếu muốn.
 (defun c:{cmd} ( / *error* map ss n e ed tgt cnt)
   (ai:begin)
-  (setq map (list
+  (setq map '(
 {pairs}
   ) cnt 0)
   (foreach pr map

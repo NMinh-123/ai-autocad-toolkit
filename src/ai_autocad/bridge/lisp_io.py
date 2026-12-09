@@ -17,8 +17,20 @@ def lisp_str(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 
-def wrap(code: str, result_path: str) -> str:
-    return (f"(ai:bridge-run {lisp_str(result_path.replace(os.sep, '/'))}\n"
+def default_lisp_dir() -> str:
+    """Nơi `ai-autocad setup` đặt ai_std.lsp / ai_bridge.lsp (đổi bằng AI_CAD_LISP_DIR)."""
+    return os.path.abspath(os.path.expanduser(os.environ.get("AI_CAD_LISP_DIR", "~/ai_cad")))
+
+
+def wrap(code: str, result_path: str, lisp_dir: str | None = None) -> str:
+    """Bọc mã để chạy qua ai:bridge-run. Biến/hàm AutoLISP gắn với TỪNG bản vẽ, nên bản vẽ vừa mở
+    có thể chưa có ai_bridge/ai_std: job tự nạp chúng trước khi chạy."""
+    d = (lisp_dir or default_lisp_dir()).replace(os.sep, "/")
+    preload = (f"(if (and (not ai:bridge-run) (findfile {lisp_str(d + '/ai_bridge.lsp')})) "
+               f"(load {lisp_str(d + '/ai_bridge.lsp')}))\n"
+               f"(if (and (not ai:begin) (findfile {lisp_str(d + '/ai_std.lsp')})) "
+               f"(load {lisp_str(d + '/ai_std.lsp')}))\n")
+    return (preload + f"(ai:bridge-run {lisp_str(result_path.replace(os.sep, '/'))}\n"
             f"  (function (lambda ()\n{code}\n)))\n")
 
 

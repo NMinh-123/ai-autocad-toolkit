@@ -32,6 +32,8 @@ class ComBackend:
             os.environ.get("TEMP", tempfile.gettempdir()), "ai_cad", "jobs")
         os.makedirs(self.workdir, exist_ok=True)
         self.allow_ui = os.environ.get("AI_CAD_ALLOW_UI") == "1"
+        # ProgID COM: AutoCAD mặc định; phần mềm tương thích (ZWCAD, GstarCAD, BricsCAD...) đặt AI_CAD_PROGID
+        self.progid = os.environ.get("AI_CAD_PROGID", "AutoCAD.Application")
 
     # ------------------------------------------------------------------ COM helpers
     def _acad(self):
@@ -39,9 +41,10 @@ class ComBackend:
         import win32com.client
         pythoncom.CoInitialize()
         try:
-            return win32com.client.GetActiveObject("AutoCAD.Application")
+            return win32com.client.GetActiveObject(self.progid)
         except Exception as e:  # noqa: BLE001
-            raise RuntimeError("Không tìm thấy AutoCAD đang chạy (cần AutoCAD bản đầy đủ, không phải LT)") from e
+            raise RuntimeError(f"Không tìm thấy {self.progid} đang chạy (cần AutoCAD bản đầy đủ, không phải LT; "
+                               "phần mềm tương thích thì đặt AI_CAD_PROGID, vd ZWCAD.Application)") from e
 
     def _retry(self, fn, tries=40, delay=0.25):
         import pywintypes
@@ -49,7 +52,10 @@ class ComBackend:
             try:
                 return fn()
             except pywintypes.com_error as e:
-                if e.hresult in (RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER):
+                # Bận có thể về trực tiếp (hresult) hoặc bọc trong DISP_E_EXCEPTION (excepinfo[5] = scode)
+                scode = e.excepinfo[5] if e.excepinfo and len(e.excepinfo) > 5 else None
+                if {e.hresult, scode} & {RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER}:
+                    self.retries = getattr(self, "retries", 0) + 1
                     time.sleep(delay)
                     continue
                 raise
@@ -62,7 +68,7 @@ class ComBackend:
     def status(self) -> dict:
         acad = self._acad()
         doc = self._retry(lambda: acad.ActiveDocument)
-        return {"backend": self.name, "connected": True,
+        return {"backend": self.name, "connected": True, "progid": self.progid,
                 "version": self._retry(lambda: acad.Version),
                 "document": self._retry(lambda: doc.FullName) or self._retry(lambda: doc.Name),
                 "modelspace_entities": self._retry(lambda: doc.ModelSpace.Count),

@@ -110,7 +110,7 @@ Backend giả lập có một trình thông dịch AutoLISP thu nhỏ, ghi kết
 | `confirm_risky` | ERASE, PURGE, entdel, vla-delete, QSAVE, SAVEAS, CLOSE, LAYDEL... không chạy nếu người dùng chưa đồng ý |
 | Nhóm UNDO cho mỗi yêu cầu | Vẽ sai thì gõ `U` một lần |
 | Chuột/phím mặc định tắt | AI không thể bấm lung tung ngoài AutoCAD; toạ độ click bị giới hạn trong cửa sổ AutoCAD |
-| Thư mục job riêng + Trusted Locations | Không phải tắt SECURELOAD |
+| Thư mục job riêng + Trusted Locations | Không phải tắt SECURELOAD (ZWCAD không có SECURELOAD, nhưng có TRUSTEDPATHS) |
 | Giới hạn số bước (`AI_CAD_MAX_STEPS`, mặc định 25) | Vòng lặp AI không chạy mãi |
 
 **Lưu ý:**
@@ -121,32 +121,31 @@ Backend giả lập có một trình thông dịch AutoLISP thu nhỏ, ghi kết
 
 ## 5. Đã kiểm thử những gì
 
-**Đã chạy thử trên Linux với backend giả lập:**
-- **MCP stdio:** 6 tool `acad_*`.
-  - Nhờ người dùng chọn điểm: trả về đúng toạ độ.
-  - LISP đúng: vẽ dầm và chữ, truy vấn lại được đối tượng với khung bao chính xác.
-  - LISP sai (`let` + `vl-file-delete`): **bị từ chối**.
-  - `ERASE` khi chưa xác nhận: **bị chặn, yêu cầu hỏi người dùng**.
-  - `acad_draw_plan`: vẽ đủ 5 phòng. Ảnh chụp trả về dạng image.
-- **Vòng lặp agent** với client Claude giả lập (stub):
-  - Gọi 2 tool song song.
-  - AI viết `let`, bị chặn, nhận lỗi và tự sửa sang AutoLISP đúng; vẽ cột; tự chụp ảnh soát; trả lời cuối.
-- **Luồng inbox:** file yêu cầu tiếng Việt (UTF-8) được đọc và xoá; câu trả lời được gửi về dòng lệnh; `AIRESET` xoá ngữ cảnh.
-- **Hồi quy:** các bài thử cũ của `lint_lisp`/`harden_lisp` vẫn cho kết quả như trước sau khi parser được nâng cấp để giữ dấu quote.
+| Môi trường | Kết quả |
+|---|---|
+| Linux, AutoCAD giả lập (`tests/test_kit.py`) | 45/45 |
+| Windows 11 (VM), AutoCAD COM giả lập (`tests/windows/run_windows_tests.py`) | 19/19, trong đó 16 tool MCP qua COM: 45/45 |
+| **Windows 11 (VM) + ZWCAD 2026 thật** (`run_real_autocad.py`, `AI_CAD_PROGID=ZWCAD.Application`) | **19/19**, trong đó 16 tool MCP trên ZWCAD thật: 44/44 |
+| AutoCAD (Autodesk) thật | **chưa kiểm thử** (bản dùng thử bắt buộc có tài khoản Autodesk) |
 
-**CHƯA kiểm thử (cần máy Windows có AutoCAD):**
-- `src/ai_autocad/bridge/com_backend.py`: SendCommand, đọc file kết quả, thử lại khi COM bận, chụp cửa sổ, chuột/phím.
-- `src/ai_autocad/lisp/ai_bridge.lsp` chạy trong AutoCAD thật (đặc biệt tham số mã hoá `"utf8"` của `open`, có từ AutoCAD 2021; bản cũ hơn sẽ tự quay về ANSI).
-- Gọi Claude API thật, vì máy phát triển chưa cấu hình API key.
+**Đã chạy được với ZWCAD thật:**
+- Kết nối COM; nạp `ai_std.lsp` + `ai_bridge.lsp` thật.
+- Vẽ đúng layer chuẩn; khung bao chính xác tới mm.
+- Chữ tiếng Việt lưu đúng và hiển thị đúng (kiểu chữ `AI-VN`, `arial.ttf`).
+- Vẽ mặt bằng bằng lệnh `AIPLAN`; `ERASE` chưa xác nhận bị chặn.
+- `getpoint` thật; lệnh `AI` → inbox → agent → vẽ.
+- `AIFIXLAYER` chạy trên bản vẽ dầm mở bằng COM; chụp cửa sổ.
 
-**Gợi ý bài thử đầu tiên trên Windows:**
-1. `acad_status`
-2. `acad_run_lisp` với `(+ 1 2)`
-3. `acad_pick_point`
-4. Vẽ một đường bằng `ai:line`
-5. `acad_screenshot`
+**Lỗi thật tìm được nhờ kiểm thử trên Windows và CAD thật, đã sửa:**
+1. Bảng layer trong `ai_std.lsp` và bảng ánh xạ trong LISP sửa layer thiếu dấu `'`, nên CAD báo *bad function*. `lint_lisp` có thêm luật bắt đúng lỗi này.
+2. Lệnh `ai-autocad` crash khi in tiếng Việt qua pipe/SSH trên Windows (cp1252). Đã ép stdout sang UTF-8.
+3. Font SHX mặc định (`txt.shx`) không có ế/ă/ư/Đ nên chữ hiện thành "?". Kit giờ tạo và dùng kiểu chữ TrueType `AI-VN`.
+4. Biến/hàm LISP gắn với **từng bản vẽ**: bản vẽ mở sau chưa có `ai_bridge`/`ai_std`. Job giờ tự nạp hai file này khi thiếu.
+5. Lỗi "AutoCAD bận" có thể bị bọc trong `DISP_E_EXCEPTION`. `ComBackend` giờ thử lại cả trường hợp này.
 
----
+**Lưu ý khi tự động hoá bằng phím (`acad_ui_type`, pyautogui):** khi bật Dynamic Input (`DYNMODE` khác 0), toạ độ gõ tự động có thể bị hiểu khác. Đặt `DYNMODE 0` trong lúc gõ. Người dùng tự click hoặc tự gõ thì không bị ảnh hưởng.
+
+**Bài thử đầu tiên nên chạy trên máy có AutoCAD thật:** `python tests\windows\run_real_autocad.py`
 
 ## 6. AutoCAD LT thì sao?
 
