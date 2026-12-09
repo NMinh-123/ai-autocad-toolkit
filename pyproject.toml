@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-autocad-toolkit"
+version = "0.1.0"
+description = "AI cho AutoCAD: MCP server, agent nhúng (lệnh AI), cổng kiểm tra LISP do AI viết, kiểm tra tiêu chuẩn CAD"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "NMinh-123" }]
+keywords = ["autocad", "autolisp", "mcp", "llm", "claude", "dxf", "cad", "ketcausoft"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Topic :: Scientific/Engineering",
+  "Natural Language :: Vietnamese",
+]
+dependencies = [
+  "ezdxf>=1.1",
+  "matplotlib>=3.7",
+  "mcp>=1.2",
+]
+
+[project.optional-dependencies]
+agent = ["anthropic"]
+windows = [
+  "pywin32; sys_platform == 'win32'",
+  "pillow",
+  "pyautogui",
+]
+all = ["ai-autocad-toolkit[agent,windows]"]
+
+[project.scripts]
+ai-autocad = "ai_autocad.cli:main"
+ai-autocad-mcp = "ai_autocad.mcp_server:main"
+ai-autocad-agent = "ai_autocad.agent_service:main"
+
+[project.urls]
+Homepage = "https://github.com/NMinh-123/ai-autocad-toolkit"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ai_autocad = [
+  "lisp/*.lsp",
+  "standards/*.json",
+  "examples/*.json",
+  "examples/*.py",
+  "examples/lisp/*.lsp",
+]

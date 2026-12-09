@@ -1,0 +1,35 @@
+{
+  "name": "Tieu chuan CAD mau (thay bang tieu chuan cong ty)",
+  "layers": {
+    "A-WALL":       {"color": 7, "lineweight": 50, "linetype": "Continuous", "desc": "Tuong"},
+    "A-DOOR":       {"color": 3, "lineweight": 25, "linetype": "Continuous", "desc": "Cua di"},
+    "A-GLAZ":       {"color": 4, "lineweight": 25, "linetype": "Continuous", "desc": "Cua so"},
+    "A-AREA-IDEN":  {"color": 2, "lineweight": 18, "linetype": "Continuous", "desc": "Ten phong, dien tich"},
+    "A-ANNO-DIMS":  {"color": 1, "lineweight": 18, "linetype": "Continuous", "desc": "Kich thuoc kien truc"},
+    "A-ANNO-NOTE":  {"color": 8, "lineweight": 18, "linetype": "Continuous", "desc": "Ghi chu"},
+    "S-GRID":       {"color": 1, "lineweight": 18, "linetype": "CENTER",     "desc": "Truc dinh vi"},
+    "S-CONC":       {"color": 7, "lineweight": 35, "linetype": "Continuous", "desc": "Duong bao be tong"},
+    "S-COLS":       {"color": 7, "lineweight": 50, "linetype": "Continuous", "desc": "Cot, vach"},
+    "S-BEAM":       {"color": 6, "lineweight": 35, "linetype": "Continuous", "desc": "Dam"},
+    "S-REBR":       {"color": 2, "lineweight": 35, "linetype": "Continuous", "desc": "Cot thep"},
+    "S-REBR-MARK":  {"color": 3, "lineweight": 18, "linetype": "Continuous", "desc": "Ky hieu thep"},
+    "S-ANNO-DIMS":  {"color": 1, "lineweight": 18, "linetype": "Continuous", "desc": "Kich thuoc ket cau"},
+    "S-ANNO-TEXT":  {"color": 7, "lineweight": 18, "linetype": "Continuous", "desc": "Chu, ghi chu ket cau"},
+    "S-HATC":       {"color": 8, "lineweight": 13, "linetype": "Continuous", "desc": "Hatch vat lieu"},
+    "G-TTLB":       {"color": 7, "lineweight": 25, "linetype": "Continuous", "desc": "Khung ten"}
+  },
+  "layer_aliases": {
+    "THEP": "S-REBR", "THEP DOC": "S-REBR", "THEP DAI": "S-REBR", "STEEL": "S-REBR", "REBAR": "S-REBR",
+    "BT": "S-CONC", "BETONG": "S-CONC", "BE TONG": "S-CONC", "CONCRETE": "S-CONC",
+    "COT": "S-COLS", "DAM": "S-BEAM", "TRUC": "S-GRID", "AXIS": "S-GRID", "GRID": "S-GRID",
+    "DIM": "S-ANNO-DIMS", "KICH THUOC": "S-ANNO-DIMS", "KT": "S-ANNO-DIMS",
+    "TEXT": "S-ANNO-TEXT", "CHU": "S-ANNO-TEXT", "GHI CHU": "S-ANNO-TEXT",
+    "HATCH": "S-HATC", "KHUNG TEN": "G-TTLB", "KHUNG": "G-TTLB"
+  },
+  "ignore_layers": ["0", "Defpoints"],
+  "text_heights_paper_mm": [1.8, 2.0, 2.5, 3.0, 3.5, 5.0, 7.0],
+  "scales": [1, 10, 20, 25, 50, 100, 200],
+  "allow_entities_on_layer_0": false,
+  "require_bylayer_color": true,
+  "max_examples": 5
+}

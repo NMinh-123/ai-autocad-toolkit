@@ -1,0 +1,150 @@
+"""Agent nhúng: gõ lệnh AI trong AutoCAD, Claude tự lên kế hoạch, viết LISP, vẽ và tự kiểm tra.
+
+Luồng:
+  AutoCAD  ──(lệnh AI ghi file vào %TEMP%/ai_cad/inbox)──►  agent_service.py
+  agent    ──(vòng tool-use với Claude: acad_run_lisp / pick_point / screenshot ...)──► AutoCAD (COM)
+  agent    ──(Utility.Prompt)──► dòng lệnh AutoCAD hiển thị câu trả lời
+
+Lệnh AI trả về ngay, không chờ, để AutoCAD rảnh mà nhận lệnh COM (nếu LISP chờ HTTP sẽ khoá chết).
+
+Chạy:
+  set ANTHROPIC_API_KEY=...            (hoặc `ant auth login`)
+  ai-autocad-agent                     # nghe inbox, dùng AutoCAD thật (Windows)
+  ai-autocad-agent --once "Vẽ khung 3000x2000 tại điểm tôi chọn"   # chạy 1 yêu cầu rồi thoát
+  set AI_CAD_BACKEND=fake              # thử không cần AutoCAD
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import tempfile
+import time
+
+
+from .bridge import live_tools  # noqa: E402
+from .bridge.lisp_io import decode_bytes  # noqa: E402
+from .toolkit.cad_standard import load_standard  # noqa: E402
+from .toolkit.spec_schema import SPEC_RULES  # noqa: E402
+
+MODEL = os.environ.get("AI_CAD_MODEL", "claude-opus-5-5")
+MAX_STEPS = int(os.environ.get("AI_CAD_MAX_STEPS", "25"))
+INBOX = os.path.join(os.environ.get("TEMP", tempfile.gettempdir()), "ai_cad", "inbox")
+
+
+def system_prompt() -> str:
+    std = load_standard()
+    layers = ", ".join(f"{k} ({v['desc']})" for k, v in std["layers"].items())
+    return f"""Bạn là trợ lý vẽ AutoCAD được nhúng trong bản vẽ của kỹ sư Việt Nam. Trả lời ngắn gọn bằng tiếng Việt.
+
+CÁCH LÀM VIỆC
+- Bạn điều khiển AutoCAD qua API (AutoLISP), KHÔNG qua chuột, vì toạ độ phải chính xác tới mm.
+- Gọi acad_status ở lượt đầu. Cần biết bản vẽ đang có gì thì gọi acad_list_entities.
+- Cần vị trí đặt hình mà người dùng chưa cho toạ độ: gọi acad_pick_point để họ click (có OSNAP), không tự đoán.
+- Vẽ bằng acad_run_lisp, dùng thư viện chuẩn và bọc trong một nhóm UNDO:
+    (ai:begin) ... (ai:end)
+  Các hàm: (ai:line p1 p2 layer) (ai:pline (list p1 p2 ...) T layer) (ai:circle c r layer)
+           (ai:text p "chuỗi" h_in_mm tile layer) (ai:layer name). Điểm là (list x y) hoặc (list x y 0.0).
+  Chỉ dùng AutoLISP (không let/loop/setf/format). Đơn vị mm.
+- Mặt bằng phòng/cửa: dùng acad_draw_plan với DrawingSpec.
+{SPEC_RULES}
+- Vẽ xong gọi acad_screenshot để tự soát. Sai thì báo người dùng: mỗi lần (ai:begin)...(ai:end) là một
+  nhóm UNDO, nên họ chỉ cần gõ U một lần để hoàn tác; rồi bạn vẽ lại.
+- KHÔNG xoá, sửa hàng loạt hay lưu file nếu người dùng chưa đồng ý rõ ràng; khi cần thì hỏi trước.
+- Không tự làm lại phần tính toán/triển khai kết cấu mà phần mềm chuyên ngành (KetcauSoft...) đã làm.
+
+LAYER CHUẨN: {layers}
+Cỡ chữ khi in cho phép (mm): {std['text_heights_paper_mm']}"""
+
+
+class Agent:
+    def __init__(self, client=None, notify=print):
+        if client is None:
+            import anthropic
+            client = anthropic.Anthropic()
+        self.client = client
+        self.notify = notify
+        self.messages: list = []
+
+    def reset(self):
+        self.messages = []
+
+    def ask(self, text: str) -> str:
+        self.messages.append({"role": "user", "content": text})
+        for step in range(MAX_STEPS):
+            resp = self.client.beta.messages.create(
+                model=MODEL,
+                max_tokens=16000,
+                system=system_prompt(),
+                tools=live_tools.CLAUDE_TOOLS,
+                messages=self.messages,
+                output_config={"effort": "medium"},
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+            )
+            # giữ nguyên toàn bộ content (kể cả thinking) khi gửi lại
+            self.messages.append({"role": "assistant", "content": resp.content})
+            if resp.stop_reason == "refusal":
+                return "Yêu cầu bị từ chối."
+            if resp.stop_reason == "pause_turn":
+                continue
+            calls = [b for b in resp.content if b.type == "tool_use"]
+            if not calls:
+                return "".join(b.text for b in resp.content if b.type == "text").strip() or "(xong)"
+            results = []
+            for c in calls:
+                self.notify(f"→ {c.name}")
+                content, is_err = live_tools.execute_for_claude(c.name, dict(c.input or {}))
+                results.append({"type": "tool_result", "tool_use_id": c.id, "content": content,
+                                **({"is_error": True} if is_err else {})})
+            self.messages.append({"role": "user", "content": results})
+        return f"Dừng sau {MAX_STEPS} bước. Gõ AI để tiếp tục."
+
+
+def _acad_notify(msg: str):
+    try:
+        live_tools.prompt_user(msg)
+    except Exception:  # noqa: BLE001
+        pass
+    print(msg, flush=True)
+
+
+def serve(agent: Agent, poll: float = 0.4):
+    os.makedirs(INBOX, exist_ok=True)
+    print(f"[AI] Agent đang nghe {INBOX} (model {MODEL}). Ctrl+C để dừng.", flush=True)
+    while True:
+        for name in sorted(os.listdir(INBOX)):
+            if not name.endswith(".txt"):
+                continue
+            path = os.path.join(INBOX, name)
+            try:
+                with open(path, "rb") as f:
+                    text = decode_bytes(f.read()).strip()
+                os.remove(path)
+            except OSError:
+                continue
+            if text == "__RESET__":
+                agent.reset()
+                _acad_notify("Đã xoá ngữ cảnh hội thoại.")
+                continue
+            _acad_notify(f"Đang xử lý: {text}")
+            try:
+                answer = agent.ask(text)
+            except Exception as e:  # noqa: BLE001 - lỗi mạng/API không được làm chết service
+                answer = f"Lỗi: {type(e).__name__}: {e}"
+            _acad_notify(answer)
+        time.sleep(poll)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--once", help="chạy một yêu cầu rồi thoát")
+    a = ap.parse_args()
+    agent = Agent(notify=_acad_notify)
+    if a.once:
+        print(agent.ask(a.once))
+    else:
+        serve(agent)
+
+
+if __name__ == "__main__":
+    main()

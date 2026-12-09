@@ -1,0 +1,154 @@
+# ai-autocad-toolkit
+
+**AI cho AutoCAD: MCP + LLM + LISP.** Gõ `AI` ngay trong AutoCAD, nói bằng tiếng Việt, và Claude tự viết LISP, vẽ, nhờ bạn click điểm khi cần, rồi chụp màn hình để tự soát. Kit cũng có cổng kiểm tra LISP do AI viết, công cụ soát tiêu chuẩn CAD cho bản vẽ từ mọi nguồn (KetcauSoft, người vẽ, AI), và bộ sinh bản vẽ mặt bằng từ JSON.
+
+<img src="docs/images/nha_pho_5x12.png" alt="Bản vẽ mặt bằng nhà phố 5x12m do kit sinh ra" width="320" align="right">
+
+> Trạng thái: **0.1.0, thử nghiệm.** Mọi tính năng đã chạy thử trên backend AutoCAD giả lập. Riêng phần điều khiển AutoCAD thật qua COM (Windows) **chưa được kiểm thử trên AutoCAD thật**. Hãy thử trên bản sao bản vẽ trước.
+
+---
+
+## Cài đặt
+
+Cần Python 3.10 trở lên và git.
+
+```bash
+pip install "ai-autocad-toolkit[all] @ git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
+```
+
+- `[all]` = `[agent]` (Claude API cho lệnh `AI` trong AutoCAD) cộng `[windows]` (pywin32, pillow, pyautogui để điều khiển AutoCAD).
+- Chỉ cần công cụ kiểm tra/sinh bản vẽ, không điều khiển AutoCAD:
+  ```bash
+  pip install "git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
+  ```
+- Hoặc dùng [pipx](https://pipx.pypa.io/) / [uv](https://docs.astral.sh/uv/) để cài thành công cụ riêng:
+  ```bash
+  pipx install "ai-autocad-toolkit[all] @ git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
+  ```
+  ```bash
+  uv tool install "ai-autocad-toolkit[all] @ git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
+  ```
+
+Kiểm tra cài đặt:
+```bash
+ai-autocad --version
+```
+
+Cập nhật lên bản mới nhất:
+```bash
+pip install --upgrade --force-reinstall "ai-autocad-toolkit[all] @ git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
+```
+
+---
+
+## Bắt đầu nhanh
+
+### 1. Nhúng AI vào AutoCAD (Windows + AutoCAD bản đầy đủ 2021 trở lên)
+
+```bash
+ai-autocad setup
+```
+
+Lệnh này tạo `~/ai_cad/ai_std.lsp`, `~/ai_cad/ai_bridge.lsp` và thư mục `jobs`, rồi in hướng dẫn. Trong AutoCAD:
+1. `APPLOAD` → **Startup Suite** → thêm hai file `.lsp` vừa tạo.
+2. `OPTIONS` → Files → **Trusted Locations** → thêm thư mục `jobs`.
+
+Sau đó khai báo thư mục job và API key (mở terminal mới sau khi chạy `setx`):
+```bash
+setx AI_CAD_JOBS "%USERPROFILE%\ai_cad\jobs"
+```
+```bash
+setx ANTHROPIC_API_KEY sk-ant-...
+```
+
+Chạy agent và để cửa sổ này mở:
+```bash
+ai-autocad-agent
+```
+
+Trong AutoCAD gõ `AI`, ví dụ: *"Vẽ mặt cắt dầm 220x400 tỉ lệ 1/25 tại điểm tôi chọn"*.
+
+### 2. Dùng với Claude Desktop / Claude Code (MCP)
+
+In ra cấu hình MCP (đường dẫn Python được điền sẵn), rồi dán vào `claude_desktop_config.json`:
+```bash
+ai-autocad mcp-config
+```
+
+Hoặc in lệnh `claude mcp add` cho Claude Code:
+```bash
+ai-autocad mcp-config --claude-code
+```
+
+Không có AutoCAD hoặc đang ở Linux/macOS: thêm `--fake` để dùng AutoCAD giả lập.
+
+### 3. Công cụ dòng lệnh (không cần AutoCAD)
+
+```bash
+ai-autocad example                                   # chép ví dụ ra ./ai_autocad_examples
+ai-autocad draw --spec ai_autocad_examples/nha_pho_5x12.json --out out/nha_pho   # JSON → DXF + LISP + PNG
+ai-autocad lint my_ai_code.lsp                       # soát LISP do AI viết
+ai-autocad lint my_ai_code.lsp --harden safe.lsp     # thêm UNDO + *error* handler
+ai-autocad check banve.dxf --scale 25 --fix          # soát tiêu chuẩn CAD + sinh LISP sửa layer
+ai-autocad draw --prompt "Nhà phố 5x12m: khách, bếp, 2 ngủ, WC" --out out/nha   # cần ANTHROPIC_API_KEY
+```
+
+---
+
+## MCP server: 16 tool
+
+| Nhóm | Tool |
+|---|---|
+| Sinh bản vẽ (DSL) | `get_spec_schema`, `validate_spec`, `build_drawing`, `preview_drawing`, `inspect_dxf` |
+| LISP do AI viết | `get_lisp_std`, `lint_lisp`, `harden_lisp` |
+| Tiêu chuẩn CAD | `check_cad_standard`, `make_fix_lisp` |
+| **Điều khiển AutoCAD đang mở** | `acad_status`, `acad_run_lisp`, `acad_list_entities`, `acad_pick_point`, `acad_screenshot`, `acad_draw_plan` |
+| Chuột/phím thật (cho hộp thoại; chỉ khi `AI_CAD_ALLOW_UI=1`) | `acad_ui_click`, `acad_ui_type` |
+
+**An toàn:**
+- Mọi LISP đều qua `lint_lisp` trước khi chạy: chặn hàm Common Lisp, hàm bịa, xoá/đổi tên file, shell, registry, COM, VBA, NETLOAD.
+- Lệnh rủi ro (ERASE, PURGE, QSAVE...) cần `confirm_risky`, tức người dùng phải đồng ý.
+- Mỗi yêu cầu là một nhóm UNDO.
+
+## Biến môi trường
+
+| Biến | Ý nghĩa | Mặc định |
+|---|---|---|
+| `AI_CAD_BACKEND` | `com` (AutoCAD thật) / `fake` (giả lập) | `com` trên Windows, `fake` nơi khác |
+| `AI_CAD_JOBS` | Thư mục job LISP (phải nằm trong Trusted Locations) | `%TEMP%\ai_cad\jobs` |
+| `AI_CAD_OUT` | Thư mục đầu ra của MCP server | `~/ai_cad_out` |
+| `AI_CAD_STANDARD` | File tiêu chuẩn CAD JSON của công ty | tiêu chuẩn mẫu đi kèm |
+| `AI_CAD_ALLOW_UI` | `1` để cho AI dùng chuột/phím thật | tắt |
+| `AI_CAD_MODEL` | Model Claude cho agent | `claude-opus-5-5` |
+| `ANTHROPIC_API_KEY` | Khoá API cho `ai-autocad-agent` và `draw --prompt` | |
+
+## Tài liệu
+
+- [docs/HUONG_DAN_NHUNG_AUTOCAD.md](docs/HUONG_DAN_NHUNG_AUTOCAD.md): kiến trúc nhúng AI, cài đặt Windows, lớp an toàn, những gì đã/chưa kiểm thử
+- [docs/BAO_CAO_KET_HOP.md](docs/BAO_CAO_KET_HOP.md): kết hợp với KetcauSoft và LISP do AI viết
+- [docs/BAO_CAO_AI_AutoCAD.md](docs/BAO_CAO_AI_AutoCAD.md): nghiên cứu ứng dụng AI vào AutoCAD ở các nước dẫn đầu về AI
+
+## Cấu trúc mã
+
+```
+src/ai_autocad/
+├── cli.py               lệnh ai-autocad
+├── mcp_server.py        lệnh ai-autocad-mcp (MCP stdio, tương thích mcp 1.x và 2.x)
+├── agent_service.py     lệnh ai-autocad-agent (nhận lệnh AI từ AutoCAD, vòng tool-use với Claude)
+├── bridge/              điều khiển AutoCAD: com_backend (Windows), fake_backend (giả lập), live_tools
+├── toolkit/             DSL, validator, DXF/LISP writer, lisp_gate (lint/harden), cad_standard
+├── lisp/ai_bridge.lsp   phía AutoCAD: lệnh AI, AIRESET, trao đổi kết quả
+├── standards/           tiêu chuẩn CAD mẫu (layer, màu, cỡ chữ, alias)
+└── examples/            spec mẫu, LISP mẫu (tốt/xấu), DXF giả lập
+```
+
+## Giới hạn
+
+- AutoCAD LT không có COM, nên không điều khiển trực tiếp được (xem tài liệu nhúng, mục 6).
+- `lint_lisp` là lưới an toàn cho lỗi vô ý, **không phải sandbox bảo mật**.
+- Quy tắc trong tiêu chuẩn mẫu và validator chỉ là ví dụ; cần thay bằng TCVN/QCVN và tiêu chuẩn của công ty.
+- Bản vẽ do AI tạo phải được kỹ sư kiểm tra trước khi dùng cho hồ sơ chính thức.
+
+## License
+
+[MIT](LICENSE)

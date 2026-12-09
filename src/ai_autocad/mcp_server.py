@@ -1,0 +1,320 @@
+"""MCP server cho ai_autocad_toolkit.
+
+Ý tưởng: chính ứng dụng AI phía client (Claude Desktop, Claude Code, ...) đóng vai trò
+"tầng hiểu ý". Nó đọc schema, tự soạn DrawingSpec, gọi validate_spec để nhận lỗi và tự sửa,
+rồi gọi build_drawing để biên dịch ra DXF + AutoLISP, và preview_drawing để tự nhìn lại bản vẽ.
+Server KHÔNG gọi LLM nên không cần API key.
+
+Chạy (stdio):  ai-autocad-mcp      (hoặc: python -m ai_autocad.mcp_server)
+Thư mục đầu ra: biến môi trường AI_CAD_OUT, mặc định ~/ai_cad_out.
+"""
+from __future__ import annotations
+
+import os
+import re
+from collections import Counter
+
+
+try:  # mcp >= 2.0
+    from mcp.server.mcpserver import Image, MCPServer as _Server
+    from mcp.server.mcpserver.exceptions import ToolError
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as _Server, Image
+    from mcp.server.fastmcp.exceptions import ToolError
+
+import logging  # noqa: E402
+
+logging.getLogger("ezdxf").setLevel(logging.WARNING)  # stdout dành cho giao thức, giảm log rác ở stderr
+
+from .toolkit import build_dxf, build_lisp, validate  # noqa: E402
+from .toolkit.preview import render_png  # noqa: E402
+from .toolkit.spec_schema import DRAWING_SPEC_SCHEMA, LAYERS, SPEC_RULES  # noqa: E402
+from .toolkit import lisp_gate, cad_standard  # noqa: E402
+from .paths import default_out_dir  # noqa: E402
+
+OUT_DIR = default_out_dir()
+STANDARD_PATH = os.environ.get("AI_CAD_STANDARD", cad_standard.DEFAULT_STANDARD)
+
+server = _Server(
+    "ai-autocad",
+    instructions=(
+        "Bộ công cụ AI cho AutoCAD, dùng KẾT HỢP với phần mềm chuyên ngành (vd KetcauSoft) và LISP do AI viết.\n"
+        "Chọn đường đi theo loại việc:\n"
+        "A) Bản vẽ MỚI, lặp lại, có trong DSL (mặt bằng): get_spec_schema → soạn spec → validate_spec "
+        "(sửa tới khi ok) → build_drawing → preview_drawing.\n"
+        "B) Việc VẶT trên bản vẽ đang mở (đếm, đổi layer, ghi chú, offset...): viết AutoLISP. "
+        "Trước khi đưa cho người dùng BẮT BUỘC gọi lint_lisp, sửa hết errors; sau đó gọi harden_lisp. "
+        "Ưu tiên gọi hàm ai:* của thư viện chuẩn (get_lisp_std) thay vì tự tạo layer/màu.\n"
+        "D) ĐIỀU KHIỂN AutoCAD ĐANG MỞ (acad_*): acad_status trước; vẽ bằng acad_run_lisp (hàm ai:*) hoặc "
+        "acad_draw_plan; cần vị trí thì acad_pick_point (người dùng click) thay vì đoán; vẽ xong acad_screenshot để "
+        "tự soát. Điều khiển chuột (acad_ui_*) chỉ cho hộp thoại không có API, không dùng để vẽ.\n"
+        "C) KIỂM TRA bản vẽ từ bất kỳ nguồn nào (KetcauSoft, người vẽ, AI): check_cad_standard; "
+        "nếu có layer lạ thì make_fix_lisp để sinh LISP chuyển về chuẩn. inspect_dxf để xem tổng quan.\n"
+        "Không tự viết lại phần tính toán/triển khai kết cấu mà phần mềm chuyên ngành đã làm."
+    ),
+)
+
+
+def _safe_name(name: str) -> str:
+    name = re.sub(r"[^\w\-]+", "_", name, flags=re.UNICODE).strip("_")
+    return name[:80] or "drawing"
+
+
+def _require_valid(spec: dict) -> list[str]:
+    try:
+        return validate(spec)
+    except (KeyError, TypeError) as e:
+        return [f"Spec sai cấu trúc: thiếu/sai trường {e!s}. Gọi get_spec_schema để xem schema."]
+
+
+@server.tool()
+def get_spec_schema() -> dict:
+    """Trả về JSON Schema của DrawingSpec, các quy tắc vẽ và danh sách layer chuẩn.
+    Gọi công cụ này TRƯỚC khi soạn spec."""
+    return {"schema": DRAWING_SPEC_SCHEMA, "rules": SPEC_RULES, "layers": list(LAYERS)}
+
+
+@server.tool()
+def validate_spec(spec: dict) -> dict:
+    """Kiểm tra hình học và quy tắc của một DrawingSpec (chồng phòng, kích thước tối thiểu,
+    cửa vượt ra ngoài tường, phòng không có cửa...). Trả về {ok, errors}. Nếu có lỗi,
+    sửa spec rồi gọi lại."""
+    errors = _require_valid(spec)
+    return {"ok": not errors, "errors": errors}
+
+
+@server.tool()
+def build_drawing(spec: dict, name: str = "drawing") -> dict:
+    """Kiểm tra rồi biên dịch DrawingSpec thành file DXF (mở bằng AutoCAD/LT/BricsCAD/ZWCAD)
+    và file AutoLISP (trong AutoCAD: APPLOAD rồi gõ lệnh AIPLAN). `name` là tên file, không
+    có đuôi. Trả về đường dẫn file, hoặc danh sách lỗi nếu spec không hợp lệ."""
+    errors = _require_valid(spec)
+    if errors:
+        return {"ok": False, "errors": errors}
+    os.makedirs(OUT_DIR, exist_ok=True)
+    base = os.path.join(OUT_DIR, _safe_name(name))
+    import json
+    with open(base + ".json", "w", encoding="utf-8") as f:
+        json.dump(spec, f, ensure_ascii=False, indent=2)
+    area = sum(r["w"] * r["h"] for r in spec["rooms"]) / 1e6
+    return {
+        "ok": True,
+        "dxf": build_dxf(spec, base + ".dxf"),
+        "lisp": build_lisp(spec, base + ".lsp"),
+        "spec_json": base + ".json",
+        "rooms": len(spec["rooms"]),
+        "total_area_m2": round(area, 2),
+        "next": f"Gọi preview_drawing(name='{_safe_name(name)}') để xem ảnh bản vẽ.",
+    }
+
+
+@server.tool()
+def preview_drawing(name: str = "drawing") -> Image:
+    """Render bản vẽ đã build (theo `name`) thành ảnh PNG để xem và soát lỗi trực quan."""
+    base = os.path.join(OUT_DIR, _safe_name(name))
+    if not os.path.exists(base + ".dxf"):
+        raise ToolError(f"Chưa có bản vẽ '{_safe_name(name)}'. Gọi build_drawing trước.")
+    render_png(base + ".dxf", base + ".png")
+    return Image(path=base + ".png")
+
+
+@server.tool()
+def inspect_dxf(path: str) -> dict:
+    """Đọc một file DXF có sẵn (chỉ đọc) và tóm tắt: phiên bản, đơn vị, các layer,
+    số đối tượng theo loại và theo layer, khung bao (extents), các block được dùng."""
+    import ezdxf
+    from ezdxf import bbox, recover
+
+    path = os.path.abspath(os.path.expanduser(path))
+    if not path.lower().endswith(".dxf"):
+        raise ToolError("Chỉ hỗ trợ .dxf (DWG: chuyển sang DXF bằng ODA File Converter hoặc lệnh SAVEAS)")
+    if not os.path.isfile(path):
+        raise ToolError(f"Không tìm thấy file: {path}")
+    try:
+        doc, auditor = recover.readfile(path)
+    except (IOError, ezdxf.DXFStructureError) as e:
+        raise ToolError(f"Không đọc được DXF: {e}") from e
+    msp = doc.modelspace()
+    by_type = Counter(e.dxftype() for e in msp)
+    by_layer = Counter(e.dxf.layer for e in msp if e.dxf.hasattr("layer"))
+    blocks = Counter(e.dxf.name for e in msp.query("INSERT"))
+    ext = bbox.extents(msp, fast=True)
+    return {
+        "dxf_version": doc.dxfversion,
+        "units": ezdxf.units.unit_name(doc.units) if doc.units else "không đặt",
+        "layers": sorted(layer.dxf.name for layer in doc.layers),
+        "entities_by_type": dict(by_type.most_common()),
+        "entities_by_layer": dict(by_layer.most_common(30)),
+        "block_inserts": dict(blocks.most_common(30)),
+        "extents": {"min": list(ext.extmin)[:2], "max": list(ext.extmax)[:2]} if ext.has_data else None,
+        "audit_errors": len(auditor.errors),
+    }
+
+
+# --------------------------------------------------------------------------- B) LISP do AI viết
+
+
+@server.tool()
+def get_lisp_std() -> dict:
+    """Sinh (hoặc cập nhật) thư viện ai_std.lsp từ tiêu chuẩn CAD và trả về tài liệu API.
+    LISP do AI viết nên gọi các hàm này để tự động đúng layer, có UNDO và error handler.
+    Người dùng nạp ai_std.lsp một lần qua APPLOAD > Startup Suite."""
+    os.makedirs(OUT_DIR, exist_ok=True)
+    path = cad_standard.build_std_lisp(os.path.join(OUT_DIR, "ai_std.lsp"), cad_standard.load_standard(STANDARD_PATH))
+    std = cad_standard.load_standard(STANDARD_PATH)
+    return {
+        "path": path,
+        "api": {
+            "(ai:begin)": "Gọi đầu mỗi lệnh c:XXX: lưu biến hệ thống, mở nhóm UNDO, cài *error*. Khai báo *error* là biến cục bộ.",
+            "(ai:end)": "Gọi cuối lệnh: khôi phục biến hệ thống, đóng nhóm UNDO.",
+            "(ai:layer name)": "Tạo layer chuẩn nếu chưa có, trả về tên.",
+            "(ai:line p1 p2 layer)": "Vẽ LINE.",
+            "(ai:pline pts closed layer)": "Vẽ LWPOLYLINE; pts là list điểm 2D, closed T/nil.",
+            "(ai:circle center r layer)": "Vẽ CIRCLE.",
+            "(ai:text p s h_paper scale layer)": "TEXT; h_paper là chiều cao khi in (mm), scale vd 25 cho 1/25.",
+            "(ai:dim p1 p2 pdim layer)": "Kích thước DIMLINEAR trên layer chuẩn.",
+            "(ai:ss->list ss)": "Selection set → list ename.",
+            "(ai:msg s)": "In thông báo.",
+        },
+        "template": "(defun c:TENLENH ( / *error* bien1 bien2)\n  (ai:begin)\n  ...\n  (ai:end)\n  (princ))",
+        "standard_layers": {k: v["desc"] for k, v in std["layers"].items()},
+        "allowed_text_heights_paper_mm": std["text_heights_paper_mm"],
+    }
+
+
+@server.tool()
+def lint_lisp(code: str, extra_functions: list[str] | None = None) -> dict:
+    """Kiểm tra tĩnh mã AutoLISP TRƯỚC khi đưa người dùng nạp vào AutoCAD (không chạy code).
+    Bắt: ngoặc/chuỗi lỗi, hàm Common Lisp (let, loop, setf, format...), hàm bịa không tồn tại,
+    lệnh nguy hiểm (xoá file, shell, registry...), thiếu *error* handler / nhóm UNDO.
+    extra_functions: tên hàm hợp lệ của thư viện khác đã nạp sẵn (vd hàm LISP nội bộ công ty).
+    ok=false nghĩa là KHÔNG được đưa code cho người dùng; sửa rồi lint lại."""
+    return lisp_gate.lint(code, extra_functions)
+
+
+@server.tool()
+def harden_lisp(code: str, name: str = "ai_command") -> dict:
+    """Gia cố LISP đã qua lint: chèn (ai:begin)/(ai:end) và *error* cục bộ vào mọi lệnh c:XXX,
+    rồi lưu thành <name>.lsp trong thư mục đầu ra. Trả về code mới, đường dẫn và kết quả lint lại."""
+    first = lisp_gate.lint(code)
+    if not first["ok"]:
+        raise ToolError("LISP còn lỗi, sửa trước khi harden: " + "; ".join(first["errors"]))
+    try:
+        hardened, changed = lisp_gate.harden(code)
+    except lisp_gate.LispSyntaxError as e:
+        raise ToolError(f"dòng {e.line}: {e}") from e
+    os.makedirs(OUT_DIR, exist_ok=True)
+    path = os.path.join(OUT_DIR, _safe_name(name) + ".lsp")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(hardened)
+    return {"path": path, "hardened_commands": changed, "code": hardened,
+            "lint": lisp_gate.lint(hardened),
+            "how_to_use": "Nạp ai_std.lsp (get_lisp_std) trước, rồi APPLOAD file này và gõ tên lệnh."}
+
+
+# --------------------------------------------------------------------------- C) kiểm tra tiêu chuẩn
+
+
+@server.tool()
+def check_cad_standard(path: str, scale: float | None = None) -> dict:
+    """Soát một file DXF (từ KetcauSoft, người vẽ hay AI) theo tiêu chuẩn CAD công ty:
+    layer không chuẩn (kèm gợi ý layer đích), đối tượng trên layer 0, màu không ByLayer,
+    chiều cao chữ khi in sai chuẩn, thuộc tính layer chuẩn bị sửa. Trả về điểm tuân thủ 0-100.
+    scale: mẫu số tỉ lệ bản vẽ (vd 25 cho 1/25); nên truyền nếu biết, nếu không sẽ tự suy ra."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isfile(path) or not path.lower().endswith(".dxf"):
+        raise ToolError(f"Cần đường dẫn tới file .dxf có tồn tại: {path}")
+    return cad_standard.check_dxf(path, cad_standard.load_standard(STANDARD_PATH), scale)
+
+
+@server.tool()
+def make_fix_lisp(path: str, command_name: str = "AIFIXLAYER") -> dict:
+    """Từ kết quả check_cad_standard của file DXF, sinh LISP để chạy trong bản vẽ gốc (kể cả DWG
+    đang mở) nhằm chuyển đối tượng từ layer lạ sang layer chuẩn, có gom UNDO. LISP sinh ra đã qua lint."""
+    rep = check_cad_standard(path)
+    if not rep["non_standard_layers"]:
+        return {"ok": True, "message": "Bản vẽ không có layer lạ, không cần sửa."}
+    cmd = re.sub(r"[^A-Za-z0-9_]", "", command_name).upper() or "AIFIXLAYER"
+    os.makedirs(OUT_DIR, exist_ok=True)
+    out = os.path.join(OUT_DIR, _safe_name(os.path.splitext(os.path.basename(path))[0]) + "_fix.lsp")
+    out, mapping = cad_standard.build_fix_lisp(rep, out, cmd)
+    with open(out, encoding="utf-8") as f:
+        lint = lisp_gate.lint(f.read())
+    return {"ok": lint["ok"], "path": out, "command": cmd, "mapping": mapping,
+            "unmapped_layers": rep["unmapped_layers"],
+            "note": "Layer chưa có gợi ý cần bổ sung vào layer_aliases trong cad_standard.json.",
+            "lint": lint}
+
+
+# --------------------------------------------------------------------------- D) điều khiển AutoCAD đang mở
+# Backend: AI_CAD_BACKEND=com (Windows + AutoCAD, mặc định trên Windows) | fake (giả lập).
+# Phía AutoCAD cần nạp lisp/ai_bridge.lsp và ai_std.lsp (Startup Suite).
+
+from .bridge import live_tools  # noqa: E402
+
+
+def _live(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except (live_tools.GateError, PermissionError, ValueError, TimeoutError, RuntimeError) as e:
+        raise ToolError(str(e)) from e
+
+
+@server.tool()
+def acad_status() -> dict:
+    """Kiểm tra kết nối tới AutoCAD đang mở: phiên bản, bản vẽ hiện hành, số đối tượng, backend."""
+    return _live(live_tools.status)
+
+
+@server.tool()
+def acad_run_lisp(code: str, confirm_risky: bool = False) -> dict:
+    """Chạy AutoLISP TRỰC TIẾP trong bản vẽ đang mở, trả về giá trị biểu thức cuối.
+    Mã tự động qua lint_lisp: có lỗi thì bị từ chối. Thao tác rủi ro (ERASE, PURGE, entdel, QSAVE...)
+    chỉ chạy khi confirm_risky=true, và CHỈ đặt true sau khi người dùng đã đồng ý.
+    Ưu tiên hàm ai:* (xem get_lisp_std) và bọc (ai:begin)...(ai:end) để có một nhóm UNDO."""
+    return _live(live_tools.run_lisp, code, confirm_risky)
+
+
+@server.tool()
+def acad_list_entities(layer: str | None = None, limit: int = 100) -> dict:
+    """Liệt kê đối tượng trong model space của bản vẽ đang mở: handle, loại, layer, khung bao."""
+    return _live(live_tools.list_entities, layer, limit)
+
+
+@server.tool()
+def acad_pick_point(prompt: str = "Chọn điểm") -> dict:
+    """Nhờ người dùng click một điểm trong AutoCAD (có OSNAP). Dùng khi cần vị trí đặt hình."""
+    return _live(live_tools.pick_point, prompt)
+
+
+@server.tool()
+def acad_screenshot() -> Image:
+    """Chụp cửa sổ AutoCAD (backend giả lập: render bản vẽ) để AI tự kiểm tra kết quả."""
+    return Image(path=_live(live_tools.screenshot)["path"])
+
+
+@server.tool()
+def acad_draw_plan(spec: dict) -> dict:
+    """Vẽ DrawingSpec (mặt bằng, xem get_spec_schema) TRỰC TIẾP vào bản vẽ đang mở."""
+    return _live(live_tools.draw_plan, spec)
+
+
+if os.environ.get("AI_CAD_ALLOW_UI") == "1":
+    @server.tool()
+    def acad_ui_click(x: int, y: int, double: bool = False) -> dict:
+        """Click chuột thật tại toạ độ pixel trong ảnh acad_screenshot gần nhất. CHỈ dùng cho hộp thoại
+        hoặc nút không có API (ví dụ cửa sổ phần mềm chuyên ngành), KHÔNG dùng để vẽ."""
+        return _live(live_tools.ui_click, x, y, double)
+
+    @server.tool()
+    def acad_ui_type(text: str, enter: bool = True) -> dict:
+        """Gõ phím thật vào cửa sổ đang focus (hộp thoại). KHÔNG dùng để vẽ."""
+        return _live(live_tools.ui_type, text, enter)
+
+
+def main():
+    server.run()
+
+
+if __name__ == "__main__":
+    main()

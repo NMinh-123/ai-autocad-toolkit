@@ -1,0 +1,23 @@
+{
+  "title": "MAT BANG TANG 1 - NHA PHO 5x12m (vi du)",
+  "wall_thickness": 200,
+  "rooms": [
+    {"name": "Phòng khách", "x": 0, "y": 7000, "w": 5000, "h": 5000},
+    {"name": "Bếp + ăn", "x": 0, "y": 3000, "w": 3200, "h": 4000},
+    {"name": "WC", "x": 3200, "y": 3000, "w": 1800, "h": 2000},
+    {"name": "Kho", "x": 3200, "y": 5000, "w": 1800, "h": 2000},
+    {"name": "Sân sau", "x": 0, "y": 0, "w": 5000, "h": 3000}
+  ],
+  "doors": [
+    {"room": "Phòng khách", "wall": "N", "offset": 1500, "width": 2000},
+    {"room": "Phòng khách", "wall": "S", "offset": 1000, "width": 900},
+    {"room": "Kho", "wall": "W", "offset": 600, "width": 800},
+    {"room": "WC", "wall": "W", "offset": 600, "width": 700},
+    {"room": "Bếp + ăn", "wall": "S", "offset": 1000, "width": 900}
+  ],
+  "windows": [
+    {"room": "Bếp + ăn", "wall": "W", "offset": 1200, "width": 1400},
+    {"room": "Sân sau", "wall": "S", "offset": 1500, "width": 2000}
+  ],
+  "notes": ["Kích thước tính theo tim tường, đơn vị mm", "Tường 200 mm, cửa đi mở vào trong"]
+}

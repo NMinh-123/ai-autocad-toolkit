@@ -1,0 +1,16 @@
+# sản phẩm sinh ra khi chạy
+out/
+ai_cad_out/
+ai_autocad_examples/
+
+# cấu hình cục bộ, chứa đường dẫn máy cá nhân
+.mcp.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv*/
+venv/
