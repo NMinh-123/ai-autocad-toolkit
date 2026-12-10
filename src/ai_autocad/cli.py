@@ -149,6 +149,33 @@ def cmd_example(a):
     _p(f"Đã chép ví dụ vào {dst}\nThử: ai-autocad draw --spec {os.path.join(a.dir, 'nha_pho_5x12.json')} --out out/nha_pho")
 
 
+# --------------------------------------------------------------------------- token (MCP qua HTTP)
+def cmd_token(a):
+    from . import auth
+    if a.action == "create":
+        scopes = [x.strip() for x in (a.scopes or ",".join(auth.DEFAULT_SCOPES)).split(",") if x.strip()]
+        try:
+            tok = auth.create(a.name, scopes)
+        except ValueError as e:
+            _p(f"Lỗi: {e}")
+            return 2
+        _p(f"Token '{a.name}' (scope: {', '.join(scopes)}) - chỉ hiện MỘT lần, hãy lưu lại:\n\n  {tok}\n")
+        _p("Claude Code (thay <host> bằng IP máy chạy server):")
+        _p(f'  claude mcp add --transport http ai-autocad http://<host>:8765/mcp --header "Authorization: Bearer {tok}"')
+        _p(f"\nKho token: {auth.store_path()} (chỉ lưu SHA-256). Thu hồi: ai-autocad token revoke {a.name}")
+        return 0
+    if a.action == "revoke":
+        ok = auth.revoke(a.name)
+        _p(f"Đã thu hồi token '{a.name}'." if ok else f"Không có token tên '{a.name}'.")
+        return 0 if ok else 1
+    data = auth.load()
+    if not data:
+        _p("Chưa có token. Tạo: ai-autocad token create --name <tên>")
+    for v in data.values():
+        _p(f"- {v.get('name')}: {', '.join(v.get('scopes', []))}")
+    return 0
+
+
 def main(argv=None) -> int:
     ensure_utf8_stdio()
     ap = argparse.ArgumentParser(prog="ai-autocad", description="AI cho AutoCAD: MCP + LLM + LISP")
@@ -191,7 +218,15 @@ def main(argv=None) -> int:
     s.add_argument("--dir", default="ai_autocad_examples")
     s.set_defaults(fn=cmd_example)
 
+    s = sub.add_parser("token", help="quản lý bearer token cho ai-autocad-mcp qua HTTP")
+    s.add_argument("action", choices=["create", "list", "revoke"])
+    s.add_argument("--name", help="tên token (vd laptop)")
+    s.add_argument("--scopes", help="cad:read,cad:exec,ui:control (mặc định cad:read,cad:exec)")
+    s.set_defaults(fn=cmd_token)
+
     a = ap.parse_args(argv)
+    if getattr(a, "cmd", None) == "token" and a.action in ("create", "revoke") and not a.name:
+        ap.error("token create/revoke cần --name")
     return a.fn(a) or 0
 
 

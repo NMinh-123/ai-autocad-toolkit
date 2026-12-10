@@ -16,11 +16,19 @@ from collections import Counter
 
 
 try:  # mcp >= 2.0
-    from mcp.server.mcpserver import Image, MCPServer as _Server
+    from mcp.server.mcpserver import Context, Image, MCPServer as _Server
     from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:  # mcp 1.x
-    from mcp.server.fastmcp import FastMCP as _Server, Image
+    from mcp.server.fastmcp import Context, FastMCP as _Server, Image
     from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
+from typing import Annotated  # noqa: E402
+from mcp.server.elicitation import AcceptedElicitation, ElicitationResult  # noqa: E402
+from mcp.server.mcpserver.resolve import Elicit, Resolve  # noqa: E402  (mcp >= 2.3: hỏi người dùng theo spec 2026-07-28)
+
+import functools  # noqa: E402
+import inspect  # noqa: E402
 
 import logging  # noqa: E402
 
@@ -56,6 +64,50 @@ server = _Server(
 )
 
 
+# --------------------------------------------------------------------------- quyền (scope) và nhãn an toàn
+# stdio: không có token → mọi tool dùng được (tiến trình con của chính người dùng).
+# HTTP: mỗi tool đòi một scope của bearer token (xem auth.py).
+LISP_APPROVAL = os.environ.get("AI_CAD_LISP_APPROVAL", "risky")   # "always": mọi lần acad_run_lisp đều hỏi người dùng
+
+
+def _need(scope: str) -> None:
+    from .auth import current_scopes
+    sc = current_scopes()
+    if sc is not None and scope not in sc:
+        raise ToolError(f"Token không có quyền '{scope}' (token có: {', '.join(sorted(sc)) or 'không'}).")
+
+
+def _tool(scope: str, *, read_only: bool, destructive: bool = False, idempotent: bool = False, ask_user: bool = False):
+    """Đăng ký tool kèm: kiểm tra scope, annotation trung thực (readOnly/destructive), và với ask_user thì
+    _meta anthropic/requiresUserInteraction để Claude Code hỏi người dùng MỌI lần gọi, kể cả ở chế độ auto."""
+    kw = {"annotations": ToolAnnotations(readOnlyHint=read_only, destructiveHint=destructive,
+                                         idempotentHint=idempotent, openWorldHint=False)}
+    if ask_user:
+        kw["meta"] = {"anthropic/requiresUserInteraction": True}
+
+    def deco(fn):
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def wrapped(*a, **k):
+                _need(scope)
+                return await fn(*a, **k)
+        else:
+            @functools.wraps(fn)
+            def wrapped(*a, **k):
+                _need(scope)
+                return fn(*a, **k)
+        try:
+            return server.tool(**kw)(wrapped)
+        except TypeError:            # mcp cũ không có tham số meta
+            kw.pop("meta", None)
+            return server.tool(**kw)(wrapped)
+    return deco
+
+
+_R = dict(read_only=True, idempotent=True)          # chỉ đọc
+_W = dict(read_only=False, idempotent=True)         # chỉ ghi file đầu ra trong AI_CAD_OUT
+
+
 def _safe_name(name: str) -> str:
     name = re.sub(r"[^\w\-]+", "_", name, flags=re.UNICODE).strip("_")
     return name[:80] or "drawing"
@@ -68,14 +120,14 @@ def _require_valid(spec: dict) -> list[str]:
         return [f"Spec sai cấu trúc: thiếu/sai trường {e!s}. Gọi get_spec_schema để xem schema."]
 
 
-@server.tool()
+@_tool("cad:read", **_R)
 def get_spec_schema() -> dict:
     """Trả về JSON Schema của DrawingSpec, các quy tắc vẽ và danh sách layer chuẩn.
     Gọi công cụ này TRƯỚC khi soạn spec."""
     return {"schema": DRAWING_SPEC_SCHEMA, "rules": SPEC_RULES, "layers": list(LAYERS)}
 
 
-@server.tool()
+@_tool("cad:read", **_R)
 def validate_spec(spec: dict) -> dict:
     """Kiểm tra hình học và quy tắc của một DrawingSpec (chồng phòng, kích thước tối thiểu,
     cửa vượt ra ngoài tường, phòng không có cửa...). Trả về {ok, errors}. Nếu có lỗi,
@@ -84,7 +136,7 @@ def validate_spec(spec: dict) -> dict:
     return {"ok": not errors, "errors": errors}
 
 
-@server.tool()
+@_tool("cad:read", **_W)
 def build_drawing(spec: dict, name: str = "drawing") -> dict:
     """Kiểm tra rồi biên dịch DrawingSpec thành file DXF (mở bằng AutoCAD/LT/BricsCAD/ZWCAD)
     và file AutoLISP (trong AutoCAD: APPLOAD rồi gõ lệnh AIPLAN). `name` là tên file, không
@@ -109,7 +161,7 @@ def build_drawing(spec: dict, name: str = "drawing") -> dict:
     }
 
 
-@server.tool()
+@_tool("cad:read", **_W)
 def preview_drawing(name: str = "drawing") -> Image:
     """Render bản vẽ đã build (theo `name`) thành ảnh PNG để xem và soát lỗi trực quan."""
     base = os.path.join(OUT_DIR, _safe_name(name))
@@ -119,7 +171,7 @@ def preview_drawing(name: str = "drawing") -> Image:
     return Image(path=base + ".png")
 
 
-@server.tool()
+@_tool("cad:read", **_R)
 def inspect_dxf(path: str) -> dict:
     """Đọc một file DXF có sẵn (chỉ đọc) và tóm tắt: phiên bản, đơn vị, các layer,
     số đối tượng theo loại và theo layer, khung bao (extents), các block được dùng."""
@@ -155,7 +207,7 @@ def inspect_dxf(path: str) -> dict:
 # --------------------------------------------------------------------------- B) LISP do AI viết
 
 
-@server.tool()
+@_tool("cad:read", **_W)
 def get_lisp_std() -> dict:
     """Sinh (hoặc cập nhật) thư viện ai_std.lsp từ tiêu chuẩn CAD và trả về tài liệu API.
     LISP do AI viết nên gọi các hàm này để tự động đúng layer, có UNDO và error handler.
@@ -185,7 +237,7 @@ def get_lisp_std() -> dict:
     }
 
 
-@server.tool()
+@_tool("cad:read", **_R)
 def lint_lisp(code: str, extra_functions: list[str] | None = None) -> dict:
     """Kiểm tra tĩnh mã AutoLISP TRƯỚC khi đưa người dùng nạp vào AutoCAD (không chạy code).
     Bắt: ngoặc/chuỗi lỗi, hàm Common Lisp (let, loop, setf, format...), hàm bịa không tồn tại,
@@ -195,7 +247,7 @@ def lint_lisp(code: str, extra_functions: list[str] | None = None) -> dict:
     return lisp_gate.lint(code, extra_functions)
 
 
-@server.tool()
+@_tool("cad:read", **_W)
 def harden_lisp(code: str, name: str = "ai_command") -> dict:
     """Gia cố LISP đã qua lint: chèn (ai:begin)/(ai:end) và *error* cục bộ vào mọi lệnh c:XXX,
     rồi lưu thành <name>.lsp trong thư mục đầu ra. Trả về code mới, đường dẫn và kết quả lint lại."""
@@ -218,7 +270,7 @@ def harden_lisp(code: str, name: str = "ai_command") -> dict:
 # --------------------------------------------------------------------------- C) kiểm tra tiêu chuẩn
 
 
-@server.tool()
+@_tool("cad:read", **_R)
 def check_cad_standard(path: str, scale: float | None = None) -> dict:
     """Soát một file DXF (từ KetcauSoft, người vẽ hay AI) theo tiêu chuẩn CAD công ty:
     layer không chuẩn (kèm gợi ý layer đích), đối tượng trên layer 0, màu không ByLayer,
@@ -230,7 +282,7 @@ def check_cad_standard(path: str, scale: float | None = None) -> dict:
     return cad_standard.check_dxf(path, cad_standard.load_standard(STANDARD_PATH), scale)
 
 
-@server.tool()
+@_tool("cad:read", **_W)
 def make_fix_lisp(path: str, command_name: str = "AIFIXLAYER") -> dict:
     """Từ kết quả check_cad_standard của file DXF, sinh LISP để chạy trong bản vẽ gốc (kể cả DWG
     đang mở) nhằm chuyển đối tượng từ layer lạ sang layer chuẩn, có gom UNDO. LISP sinh ra đã qua lint."""
@@ -263,60 +315,98 @@ def _live(fn, *a, **kw):
         raise ToolError(str(e)) from e
 
 
-@server.tool()
+@_tool("cad:read", **_R)
 def acad_status() -> dict:
     """Kiểm tra kết nối tới AutoCAD đang mở: phiên bản, bản vẽ hiện hành, số đối tượng, backend."""
     return _live(live_tools.status)
 
 
-@server.tool()
-def acad_run_lisp(code: str, confirm_risky: bool = False) -> dict:
-    """Chạy AutoLISP TRỰC TIẾP trong bản vẽ đang mở, trả về giá trị biểu thức cuối.
-    Mã tự động qua lint_lisp: có lỗi thì bị từ chối. Thao tác rủi ro (ERASE, PURGE, entdel, QSAVE...)
-    chỉ chạy khi confirm_risky=true, và CHỈ đặt true sau khi người dùng đã đồng ý.
-    Ưu tiên hàm ai:* (xem get_lisp_std) và bọc (ai:begin)...(ai:end) để có một nhóm UNDO."""
-    return _live(live_tools.run_lisp, code, confirm_risky)
+class _Approve(BaseModel):
+    approve: bool = Field(default=False, description="Đồng ý cho AI chạy đoạn LISP có thao tác rủi ro này")
 
 
-@server.tool()
+class _NoChannel(_Approve):
+    """Client không khai báo elicitation: không hỏi được người dùng."""
+
+
+def _risky_approval(code: str, ctx: Context):
+    """Resolver: mã có thao tác rủi ro thì hỏi NGƯỜI DÙNG qua elicitation (SDK tự chọn InputRequiredResult
+    hoặc request giữa chừng theo phiên bản giao thức). Không rủi ro thì không hỏi. Model không điền được tham số này."""
+    from .toolkit.lisp_gate import lint
+    gate = lint(code)
+    if not gate["ok"] or not gate["risky"]:
+        return _Approve(approve=False)
+    caps = ctx.client_capabilities
+    if caps is None or getattr(caps, "elicitation", None) is None:
+        return _NoChannel(approve=False)
+    return Elicit(live_tools.risky_question(code, gate), _Approve)
+
+
+@_tool("cad:exec", read_only=False, destructive=True, ask_user=LISP_APPROVAL == "always")
+async def acad_run_lisp(code: str,
+                        approval: Annotated[ElicitationResult[_Approve], Resolve(_risky_approval)]) -> dict:
+    """Chạy AutoLISP TRỰC TIẾP trong bản vẽ đang mở, trả về giá trị biểu thức cuối. Mỗi lần gọi là MỘT bước UNDO.
+    Mã tự động qua lint_lisp: có lỗi thì bị từ chối. Thao tác rủi ro (ERASE, PURGE, entdel, QSAVE...) khiến server
+    hỏi thẳng NGƯỜI DÙNG; họ từ chối thì không thử lại. Ưu tiên hàm ai:* (xem get_lisp_std)."""
+    import anyio
+    gate = _live(live_tools.check_lisp, code)
+    approve = None
+    if gate["risky"]:
+        if isinstance(approval, AcceptedElicitation) and isinstance(approval.data, _NoChannel):
+            raise ToolError("Thao tác rủi ro " + ", ".join(gate["risky"]) + " cần người dùng duyệt, nhưng client MCP này "
+                            "không hỏi được người dùng (không hỗ trợ elicitation). Đưa mã cho người dùng tự chạy.")
+        if not (isinstance(approval, AcceptedElicitation) and approval.data.approve):
+            raise ToolError("Người dùng KHÔNG đồng ý thao tác rủi ro " + ", ".join(gate["risky"]) + ". Không thử lại.")
+        approve = lambda q: True  # noqa: E731 - người dùng đã duyệt đúng đoạn mã này
+    return await anyio.to_thread.run_sync(lambda: _live(live_tools.run_lisp, code, approve=approve))
+
+
+@_tool("cad:exec", read_only=False, destructive=True)
+def acad_undo_last() -> dict:
+    """Hoàn tác bước vẽ/sửa GẦN NHẤT do AI chạy (acad_run_lisp/acad_draw_plan). Từ chối nếu người dùng đã vẽ/sửa
+    bản vẽ sau bước đó, để không hoàn tác nhầm việc của người dùng."""
+    return _live(live_tools.undo_last_step)
+
+
+@_tool("cad:read", **_R)
 def acad_list_entities(layer: str | None = None, limit: int = 100) -> dict:
     """Liệt kê đối tượng trong model space của bản vẽ đang mở: handle, loại, layer, khung bao."""
     return _live(live_tools.list_entities, layer, limit)
 
 
-@server.tool()
+@_tool("cad:read", **_R)
 def acad_get_vars(names: list[str]) -> dict:
     """Đọc biến hệ thống CAD (vd ["OSMODE","CLAYER","INSUNITS"]) qua COM. Dùng tool này thay cho
     acad_run_lisp khi chỉ cần ĐỌC: mỗi lần acad_run_lisp là một bước UNDO trong CAD."""
     return _live(live_tools.get_vars, names)
 
 
-@server.tool()
+@_tool("cad:read", read_only=True)
 def acad_pick_point(prompt: str = "Chọn điểm") -> dict:
     """Nhờ người dùng click một điểm trong AutoCAD (có OSNAP). Dùng khi cần vị trí đặt hình."""
     return _live(live_tools.pick_point, prompt)
 
 
-@server.tool()
+@_tool("cad:read", **_R)
 def acad_screenshot() -> Image:
     """Chụp cửa sổ AutoCAD (backend giả lập: render bản vẽ) để AI tự kiểm tra kết quả."""
     return Image(path=_live(live_tools.screenshot)["path"])
 
 
-@server.tool()
+@_tool("cad:exec", read_only=False, ask_user=LISP_APPROVAL == "always")
 def acad_draw_plan(spec: dict) -> dict:
     """Vẽ DrawingSpec (mặt bằng, xem get_spec_schema) TRỰC TIẾP vào bản vẽ đang mở."""
     return _live(live_tools.draw_plan, spec)
 
 
 if os.environ.get("AI_CAD_ALLOW_UI") == "1":
-    @server.tool()
+    @_tool("ui:control", read_only=False, destructive=True, ask_user=True)
     def acad_ui_click(x: int, y: int, double: bool = False) -> dict:
         """Click chuột thật tại toạ độ pixel trong ảnh acad_screenshot gần nhất. CHỈ dùng cho hộp thoại
         hoặc nút không có API (ví dụ cửa sổ phần mềm chuyên ngành), KHÔNG dùng để vẽ."""
         return _live(live_tools.ui_click, x, y, double)
 
-    @server.tool()
+    @_tool("ui:control", read_only=False, destructive=True, ask_user=True)
     def acad_ui_type(text: str, enter: bool = True, escape_first: bool = False, to_command_line: bool = False) -> dict:
         """Gõ phím thật vào CAD (tự đưa cửa sổ CAD lên trước). escape_first=true bấm Esc 2 lần trước để huỷ
         lệnh hoặc khung chọn đang dở. to_command_line=true click vào ô dòng lệnh nổi trước khi gõ (AutoCAD 2026+).
@@ -325,24 +415,47 @@ if os.environ.get("AI_CAD_ALLOW_UI") == "1":
 
 
 def main(argv=None):
-    """ai-autocad-mcp [--transport stdio|streamable-http] [--host H] [--port P] [--allowed-host HOST:PORT ...]
+    """ai-autocad-mcp [--transport stdio|streamable-http] [--host H] [--port P] [--allowed-host HOST:PORT ...] [--no-auth]
 
     Mặc định stdio (Claude Desktop / Claude Code chạy server như tiến trình con).
-    streamable-http dùng khi CAD chạy ở máy khác (vd VM Windows) với client Claude: server PHẢI chạy trong phiên
-    desktop của Windows (COM/ROT gắn với phiên đăng nhập). KHÔNG có xác thực - chỉ bind/mở firewall cho mạng tin cậy,
-    vì ai truy cập được cổng này là điều khiển được CAD."""
+    streamable-http dùng khi CAD chạy ở máy khác (vd VM Windows): server PHẢI chạy trong phiên desktop của Windows
+    (COM/ROT gắn với phiên đăng nhập). HTTP BẮT BUỘC bearer token (tạo bằng `ai-autocad token create --name X`);
+    --no-auth chỉ được phép khi bind vào loopback (127.0.0.1/localhost)."""
     import argparse
+    import sys
+    from .paths import ensure_utf8_stdio
     ap = argparse.ArgumentParser(prog="ai-autocad-mcp")
     ap.add_argument("--transport", choices=["stdio", "streamable-http"], default=os.environ.get("AI_CAD_MCP_TRANSPORT", "stdio"))
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--allowed-host", action="append", default=[],
                     help="Host header được chấp nhận (chống DNS rebinding), vd 172.17.0.2:8765; lặp lại được")
+    ap.add_argument("--no-auth", action="store_true", help="tắt bearer token (chỉ cho phép với host loopback)")
     a = ap.parse_args(argv)
     if a.transport == "stdio":
         server.run()
         return
+    ensure_utf8_stdio()
     from mcp.server.transport_security import TransportSecuritySettings
+    from . import auth
+    loopback = a.host in ("127.0.0.1", "localhost", "::1")
+    if a.no_auth:
+        if not loopback:
+            sys.exit("Từ chối: --no-auth chỉ dùng được với --host 127.0.0.1. Ra mạng thì phải có token.")
+        print("[ai-autocad-mcp] CẢNH BÁO: HTTP không xác thực - mọi tiến trình trên máy này điều khiển được CAD.",
+              file=sys.stderr)
+    else:
+        tokens = auth.load()
+        if not tokens:
+            sys.exit("Chưa có token nào. Tạo bằng: ai-autocad token create --name <tên-máy-client>\n"
+                     f"(kho token: {auth.store_path()})")
+        from mcp.server.auth.settings import AuthSettings
+        base = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '::') else a.host}:{a.port}"
+        # Chỉ là resource server kiểm token tĩnh; không có authorization server OAuth.
+        server.settings.auth = AuthSettings(issuer_url=base, resource_server_url=base + "/mcp",
+                                            validate_token_resource=False)
+        server._token_verifier = auth.FileTokenVerifier()   # noqa: SLF001 - server tạo ở cấp module, gắn verifier lúc chạy
+        print(f"[ai-autocad-mcp] Yêu cầu bearer token ({len(tokens)} token trong {auth.store_path()}).", file=sys.stderr)
     hosts = [f"127.0.0.1:{a.port}", f"localhost:{a.port}", f"{a.host}:{a.port}"] + a.allowed_host
     server.run(transport="streamable-http", host=a.host, port=a.port,
                transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True,

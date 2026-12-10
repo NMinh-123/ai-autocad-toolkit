@@ -4,7 +4,7 @@
 
 <img src="docs/images/nha_pho_5x12.png" alt="Bản vẽ mặt bằng nhà phố 5x12m do kit sinh ra" width="320" align="right">
 
-> Trạng thái: **0.1.4, thử nghiệm.** Đã kiểm thử: Linux (49/49, AutoCAD giả lập); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (37/37, gồm 17 tool MCP: 48/48)**; **Windows 11 + ZWCAD 2026 thật (37/37)**. Hãy thử trên bản sao bản vẽ trước.
+> Trạng thái: **0.1.5, thử nghiệm.** Đã kiểm thử: Linux (90/90, AutoCAD giả lập, gồm MCP qua HTTP có token); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (20/20 + duyệt/hoàn tác 6/6)**; **Windows 11 + ZWCAD 2026 thật (20/20 + 6/6)**. Hãy thử trên bản sao bản vẽ trước.
 
 ---
 
@@ -86,16 +86,20 @@ Không có AutoCAD hoặc đang ở Linux/macOS: thêm `--fake` để dùng Auto
 
 Dùng khi CAD chạy trên máy Windows khác hoặc trong VM, còn Claude Code chạy ở máy của bạn bằng gói Pro/Max (không cần API key).
 
-1. Trên máy Windows, chạy trong **phiên desktop** (không qua SSH/dịch vụ):
+1. Trên máy Windows, tạo token (in ra MỘT lần, kèm lệnh `claude mcp add` cho máy client):
+   ```bash
+   ai-autocad token create --name laptop
+   ```
+2. Vẫn trên máy Windows, chạy trong **phiên desktop** (không qua SSH/dịch vụ):
    ```bash
    ai-autocad-mcp --transport streamable-http --host 0.0.0.0 --port 8765 --allowed-host <IP-máy-Windows>:8765
    ```
-2. Trên máy chạy Claude Code:
+3. Trên máy chạy Claude Code:
    ```bash
-   claude mcp add --transport http ai-autocad http://<IP-máy-Windows>:8765/mcp
+   claude mcp add --transport http ai-autocad http://<IP-máy-Windows>:8765/mcp --header "Authorization: Bearer <token>"
    ```
 
-> ⚠️ Server HTTP **không có xác thực**: ai vào được cổng này là điều khiển được CAD. Chỉ mở firewall cho đúng máy tin cậy, và tắt server khi không dùng.
+> 🔐 HTTP **bắt buộc bearer token** (server không khởi động nếu chưa có token; `--no-auth` chỉ cho `--host 127.0.0.1`). Scope: `cad:read` (đọc, công cụ offline), `cad:exec` (vẽ/sửa, hoàn tác), `ui:control` (chuột/phím). Thu hồi: `ai-autocad token revoke laptop`. Vẫn nên giới hạn firewall cho đúng máy tin cậy.
 
 Đã kiểm chứng: Claude Opus 5.5 (gói claude.ai) qua MCP HTTP tự vẽ mặt bằng 5 phòng, mặt cắt dầm có cốt thép và trục định vị trên AutoCAD 2027 thật, rồi tự đọc lại số đối tượng và chụp màn hình để kiểm tra.
 
@@ -112,20 +116,21 @@ ai-autocad draw --prompt "Nhà phố 5x12m: khách, bếp, 2 ngủ, WC" --out ou
 
 ---
 
-## MCP server: 17 tool
+## MCP server: 18 tool
 
 | Nhóm | Tool |
 |---|---|
 | Sinh bản vẽ (DSL) | `get_spec_schema`, `validate_spec`, `build_drawing`, `preview_drawing`, `inspect_dxf` |
 | LISP do AI viết | `get_lisp_std`, `lint_lisp`, `harden_lisp` |
 | Tiêu chuẩn CAD | `check_cad_standard`, `make_fix_lisp` |
-| **Điều khiển AutoCAD đang mở** | `acad_status`, `acad_run_lisp`, `acad_get_vars`, `acad_list_entities`, `acad_pick_point`, `acad_screenshot`, `acad_draw_plan` |
+| **Điều khiển AutoCAD đang mở** | `acad_status`, `acad_run_lisp`, `acad_undo_last`, `acad_get_vars`, `acad_list_entities`, `acad_pick_point`, `acad_screenshot`, `acad_draw_plan` |
 | Chuột/phím thật (cho hộp thoại; chỉ khi `AI_CAD_ALLOW_UI=1`) | `acad_ui_click`, `acad_ui_type` (`escape_first`, `to_command_line` cho dòng lệnh nổi của AutoCAD 2026+) |
 
 **An toàn:**
-- Mọi LISP đều qua `lint_lisp` trước khi chạy: chặn hàm Common Lisp, hàm bịa, xoá/đổi tên file, shell, registry, COM, VBA, NETLOAD.
-- Lệnh rủi ro (ERASE, PURGE, QSAVE...) cần `confirm_risky`, tức người dùng phải đồng ý.
-- Mỗi yêu cầu là một nhóm UNDO.
+- Mọi LISP đều qua `lint_lisp` trước khi chạy: chặn hàm Common Lisp, hàm bịa, ghi/xoá file, `load`, `eval`, shell, registry, COM, VBA, NETLOAD, đổi SECURELOAD/TRUSTEDPATHS, tên lệnh dựng động.
+- Lệnh rủi ro (ERASE, PURGE, QSAVE...) chỉ chạy khi **người dùng** đồng ý trong hộp thoại do server/agent bật lên (MCP elicitation, hoặc hộp thoại Windows với lệnh `AI`). Model không tự cho phép được; client không hỏi được người dùng thì bị từ chối.
+- Mỗi lần chạy LISP là một bước UNDO; `acad_undo_last` hoàn tác đúng bước của AI và từ chối nếu người dùng đã sửa bản vẽ sau đó.
+- `AI_CAD_LISP_APPROVAL=always`: Claude Code hỏi người dùng trước **mọi** lần chạy LISP, kể cả ở chế độ auto.
 
 ## Biến môi trường
 
@@ -140,6 +145,8 @@ ai-autocad draw --prompt "Nhà phố 5x12m: khách, bếp, 2 ngủ, WC" --out ou
 | `AI_CAD_LISP_DIR` | Thư mục chứa `ai_std.lsp`/`ai_bridge.lsp` (job tự nạp vào bản vẽ chưa có) | `~/ai_cad` |
 | `AI_CAD_MODEL` | Model Claude cho agent | `claude-opus-5-5` |
 | `ANTHROPIC_API_KEY` | Khoá API cho `ai-autocad-agent` và `draw --prompt` | |
+| `AI_CAD_TOKENS` | Kho bearer token của MCP qua HTTP (chỉ lưu SHA-256) | `~/ai_cad/mcp_tokens.json` |
+| `AI_CAD_LISP_APPROVAL` | `always`: hỏi người dùng trước mọi lần `acad_run_lisp`; `risky`: chỉ thao tác rủi ro | `risky` |
 
 ## Tài liệu
 
@@ -152,7 +159,8 @@ ai-autocad draw --prompt "Nhà phố 5x12m: khách, bếp, 2 ngủ, WC" --out ou
 ```
 src/ai_autocad/
 ├── cli.py               lệnh ai-autocad
-├── mcp_server.py        lệnh ai-autocad-mcp (MCP stdio, tương thích mcp 1.x và 2.x)
+├── mcp_server.py        lệnh ai-autocad-mcp (MCP stdio/HTTP, cần mcp >= 2.3)
+├── auth.py              bearer token + scope cho MCP qua HTTP
 ├── agent_service.py     lệnh ai-autocad-agent (nhận lệnh AI từ AutoCAD, vòng tool-use với Claude)
 ├── bridge/              điều khiển AutoCAD: com_backend (Windows), fake_backend (giả lập), live_tools
 ├── toolkit/             DSL, validator, DXF/LISP writer, lisp_gate (lint/harden), cad_standard
@@ -172,9 +180,12 @@ python tests\windows\run_windows_tests.py      # Windows: AutoCAD COM giả lậ
 ```bash
 python tests\windows\run_real_autocad.py       # Windows + CAD thật; ZWCAD: đặt AI_CAD_PROGID=ZWCAD.Application
 ```
+```bash
+python tests\windows\run_real_undo.py          # Windows + CAD thật: duyệt thao tác rủi ro, hoàn tác đúng bước của AI
+```
 
 ```bash
-python tests/agent/hard_scenarios.py --mcp http://<máy-CAD>:8765/mcp --new-doc-cmd "<lệnh tạo bản vẽ mới>"   # Claude thật + CAD thật, 5 tình huống khó
+AI_CAD_MCP_TOKEN=<token> python tests/agent/hard_scenarios.py --mcp http://<máy-CAD>:8765/mcp --new-doc-cmd "<lệnh tạo bản vẽ mới>"   # Claude thật + CAD thật, 5 tình huống khó
 ```
 
 Hai lệnh Windows phải chạy trong phiên desktop (không chạy qua SSH/dịch vụ), vì COM giữa các tiến trình, cửa sổ và chụp màn hình đều gắn với phiên đăng nhập.

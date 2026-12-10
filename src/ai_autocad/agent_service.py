@@ -48,9 +48,10 @@ CÁCH LÀM VIỆC
   Chỉ dùng AutoLISP (không let/loop/setf/format). Đơn vị mm.
 - Mặt bằng phòng/cửa: dùng acad_draw_plan với DrawingSpec.
 {SPEC_RULES}
-- Vẽ xong gọi acad_screenshot để tự soát. Sai thì báo người dùng: mỗi lần (ai:begin)...(ai:end) là một
-  nhóm UNDO, nên họ chỉ cần gõ U một lần để hoàn tác; rồi bạn vẽ lại.
-- KHÔNG xoá, sửa hàng loạt hay lưu file nếu người dùng chưa đồng ý rõ ràng; khi cần thì hỏi trước.
+- Vẽ xong gọi acad_screenshot để tự soát. Mỗi lần acad_run_lisp là MỘT bước UNDO; vẽ sai thì gọi acad_undo_last
+  để hoàn tác đúng bước của bạn rồi vẽ lại.
+- Thao tác xoá/sửa hàng loạt/lưu file: hệ thống tự hiện hộp thoại để người dùng duyệt. Người dùng từ chối thì
+  dừng và báo lại, không thử cách khác để làm cùng việc đó.
 - Không tự làm lại phần tính toán/triển khai kết cấu mà phần mềm chuyên ngành (KetcauSoft...) đã làm.
 
 LAYER CHUẨN: {layers}
@@ -94,11 +95,30 @@ class Agent:
             results = []
             for c in calls:
                 self.notify(f"→ {c.name}")
-                content, is_err = live_tools.execute_for_claude(c.name, dict(c.input or {}))
+                content, is_err = live_tools.execute_for_claude(c.name, dict(c.input or {}), approve=ask_user)
                 results.append({"type": "tool_result", "tool_use_id": c.id, "content": content,
                                 **({"is_error": True} if is_err else {})})
             self.messages.append({"role": "user", "content": results})
         return f"Dừng sau {MAX_STEPS} bước. Gõ AI để tiếp tục."
+
+
+def ask_user(question: str) -> bool:
+    """Hỏi NGƯỜI DÙNG trước thao tác rủi ro. Windows: hộp thoại Có/Không luôn nổi trên cùng (agent chạy trong phiên
+    desktop). Nơi khác: hỏi trên console. Không hỏi được thì coi là KHÔNG đồng ý."""
+    if os.environ.get("AI_CAD_AUTO_DENY") == "1":
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            MB_YESNO, MB_ICONWARNING, MB_TOPMOST, MB_DEFBUTTON2, IDYES = 0x4, 0x30, 0x40000, 0x100, 6
+            return ctypes.windll.user32.MessageBoxW(None, question, "AI AutoCAD - cần bạn duyệt",
+                                                    MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_DEFBUTTON2) == IDYES
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        return input(question + " [c/K] ").strip().lower() in ("c", "co", "có", "y", "yes")
+    except (EOFError, OSError):
+        return False
 
 
 def _acad_notify(msg: str):

@@ -261,6 +261,33 @@ class ComBackend:
             return None                                       # người dùng Esc / huỷ (hoặc lỗi, xem last_point_error)
         return [float(v) for v in p]
 
+    def undo_fingerprint(self):
+        """Dấu vân tay để biết bản vẽ có đổi sau bước cuối của AI: tên bản vẽ, số đối tượng, handle của đối tượng
+        cuối model space (handle chỉ tăng). AutoCAD 2027 không trả HANDSEED qua COM GetVariable.
+        Không bắt được việc người dùng chỉ sửa thuộc tính (entmod) mà không thêm/xoá đối tượng."""
+        doc = self._doc()
+        name = self._retry(lambda: doc.FullName) or self._retry(lambda: doc.Name)
+        ms = self._retry(lambda: doc.ModelSpace)
+        count = self._retry(lambda: ms.Count)
+        last = self._retry(lambda: ms.Item(count - 1).Handle) if count else ""
+        return (name, count, last)
+
+    def undo(self, n: int = 1) -> None:
+        """Lệnh U qua dòng lệnh (không chạy LISP nên không tạo thêm bước UNDO)."""
+        doc = self._doc()
+        for _ in range(int(n)):
+            before = self.undo_fingerprint()
+            self._retry(lambda: doc.SendCommand("_.U "))
+            t0 = time.time()                      # SendCommand trả về trước khi CAD xử lý xong
+            while time.time() - t0 < 10 and self.undo_fingerprint() == before:
+                if time.time() - t0 > 1.5:        # bước chỉ đọc: hoàn tác không đổi gì, chỉ chờ lệnh U xong
+                    try:
+                        if not self._retry(lambda: doc.GetVariable("CMDACTIVE")):
+                            break
+                    except Exception:  # noqa: BLE001
+                        break
+                time.sleep(0.1)
+
     def prompt(self, text: str) -> None:
         doc = self._doc()
         self._retry(lambda: doc.Utility.Prompt("\n[AI] " + text.replace("\n", "\n[AI] ") + "\n"))

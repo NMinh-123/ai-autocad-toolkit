@@ -188,9 +188,38 @@ BLOCKED_FUNCS = {
     "vlax-get-or-create-object": "tạo đối tượng COM",
     "vl-vbarun": "chạy macro VBA",
     "vl-vbaload": "nạp VBA",
+    # N4: ghi/chép file, nạp mã ngoài cổng kiểm tra, COM của ứng dụng khác, mã dựng động
+    "vl-file-copy": "chép/ghi file ra đĩa (có thể cài acad.lsp/acaddoc.lsp độc hại)",
+    "vl-mkdir": "tạo thư mục trên đĩa",
+    "vlax-get-object": "lấy đối tượng COM của ứng dụng khác",
+    "vla-getinterfaceobject": "tạo đối tượng COM",
+    "vlax-import-type-library": "nạp thư viện kiểu COM",
+    "vl-registry-read": "đọc registry Windows (rò rỉ cấu hình)",
+    "load": "nạp file LISP/FAS không qua cổng kiểm tra",
+    "autoload": "nạp file LISP không qua cổng kiểm tra",
+    "arxload": "nạp ObjectARX", "autoarxload": "nạp ObjectARX", "xload": "nạp ADS/ARX",
+    "vl-load-all": "nạp LISP vào MỌI bản vẽ",
+    "eval": "chạy mã dựng động nên cổng kiểm tra không soát được",
+    "vla-sendcommand": "gửi lệnh dạng chuỗi, vượt cổng kiểm tra",
+    "vla-postcommand": "gửi lệnh dạng chuỗi, vượt cổng kiểm tra",
+    "vla-runmacro": "chạy macro VBA", "vla-loaddvb": "nạp dự án VBA", "vla-loadarx": "nạp ObjectARX",
+    "vla-eval": "chạy biểu thức VBA",
 }
+# Tên phương thức COM nguy hiểm khi gọi gián tiếp: (vlax-invoke app 'SendCommand ...), (vlax-invoke-method x "RunMacro")
+BLOCKED_COM_METHODS = {"sendcommand", "postcommand", "runmacro", "loaddvb", "loadarx", "eval", "unloadarx",
+                       "loadshapefile", "setvariable"}
 BLOCKED_COMMANDS = {"shell", "sh", "del", "deletefile", "vbarun", "netload", "appload", "script",
-                    "-vbarun", "startapp", "arx"}
+                    "-vbarun", "startapp", "arx", "-script", "vbaload", "-vbaload", "vbaman", "vbaide",
+                    "start", "browser", "-netload", "-appload", "-arx"}
+# Biến hệ thống bảo vệ việc nạp mã: AI không được nới lỏng
+PROTECTED_SYSVARS = {"secureload", "trustedpaths", "trusteddomains", "legacycodesearch", "acadlspasdoc",
+                     "lispsys", "securerequired"}
+# Hàm dựng chuỗi: (command (strcat "_.SH" "ELL")) là cách lách danh sách lệnh bị chặn
+_DYNAMIC_STR_FUNCS = {"strcat", "read", "substr", "vl-string-subst", "vl-string-translate", "strcase",
+                      "vl-list->string", "chr", "vl-princ-to-string", "vl-prin1-to-string", "eval"}
+# Tên hàm bị chặn xuất hiện TRONG chuỗi → có thể bị (read ...) thành ký hiệu rồi gọi
+_STRING_SCAN = {f for f in BLOCKED_FUNCS if "-" in f} | {"startapp", "setcfg", "setenv", "arxload", "autoarxload",
+                                                        "xload", "sendcommand", "postcommand", "runmacro", "loaddvb"}
 WARN_COMMANDS = {
     "erase": "xoá đối tượng - kiểm tra kỹ bộ chọn", "purge": "PURGE xoá định nghĩa block/layer",
     "-purge": "PURGE xoá định nghĩa block/layer", "qsave": "tự lưu đè bản vẽ",
@@ -198,8 +227,7 @@ WARN_COMMANDS = {
     "explode": "phá block/đối tượng", "audit": "sửa bản vẽ", "overkill": "xoá đối tượng trùng",
     "-layer": "đổi trạng thái layer hàng loạt", "layerp": "", "laydel": "xoá layer cùng đối tượng",
 }
-WARN_FUNCS = {"entdel": "xoá đối tượng", "vla-delete": "xoá đối tượng", "vl-file-copy": "ghi file ra đĩa",
-              "open": "đọc/ghi file - kiểm tra chế độ \"w\"", "setvar": ""}
+WARN_FUNCS = {"entdel": "xoá đối tượng", "vla-delete": "xoá đối tượng", "setvar": ""}
 
 
 def _iter_lists(nodes):
@@ -286,7 +314,35 @@ def lint(src: str, extra_functions: list[str] | None = None) -> dict:
             warnings.append(f"dòng {nd.line}: '{h}' - {WARN_FUNCS[h]}")
             if h in ("entdel", "vla-delete"):
                 risky.append(h)
+        if h == "open" and len(nd.children) > 2:
+            mode = nd.children[2]
+            if not (mode.kind == "str" and mode.value.lower().startswith("r")):
+                errors.append(f"dòng {nd.line}: CHẶN (open ...) để ghi file - AI chỉ được mở file ở chế độ \"r\" "
+                              "(ghi file là cách cài mã độc qua acad.lsp/acaddoc.lsp)")
+        if h == "setvar" and len(nd.children) > 1:
+            v = nd.children[1]
+            if v.kind == "str" and v.value.lower() in PROTECTED_SYSVARS:
+                errors.append(f"dòng {nd.line}: CHẶN setvar {v.value.upper()} - biến bảo mật nạp mã, chỉ người dùng được đổi")
+            elif v.kind != "str":
+                warnings.append(f"dòng {nd.line}: setvar với tên biến không cố định - cổng kiểm tra không soát được "
+                                "biến nào bị đổi")
+        if h in ("vlax-invoke", "vlax-invoke-method", "vlax-put-property", "vlax-put", "vlax-get-property",
+                 "vlax-get") and len(nd.children) > 2:
+            m = nd.children[2]
+            mname = (m.children[1].value if (m.kind == "list" and m.quoted and len(m.children) == 2
+                                              and m.children[1].kind == "sym") else m.value if m.kind == "str" else None)
+            if isinstance(mname, str) and mname.lower() in BLOCKED_COM_METHODS:
+                errors.append(f"dòng {nd.line}: CHẶN gọi phương thức COM {mname} - vượt cổng kiểm tra")
         if h in ("command", "vl-cmdf", "command-s"):
+            first = nd.children[1] if len(nd.children) > 1 else None
+            if first is not None and first.kind == "list" and _head(first) in _DYNAMIC_STR_FUNCS:
+                errors.append(f"dòng {nd.line}: CHẶN tên lệnh dựng động ({_head(first)} ...) - tên lệnh phải là chuỗi "
+                              "cố định, vd (command \"_.LINE\" p1 p2 \"\")")
+            cmd_args = [c for c in nd.children[1:] if c.kind == "str"]
+            for i_arg, ch in enumerate(cmd_args):
+                nm = ch.value.lstrip("_.").lstrip("_").lower()
+                if nm in PROTECTED_SYSVARS and (i_arg == 0 or cmd_args[0].value.lstrip("_.").lower() == "setvar"):
+                    errors.append(f"dòng {ch.line}: CHẶN đổi biến bảo mật {nm.upper()} qua lệnh")
             for name, ln in _cmd_names(nd):
                 if name in BLOCKED_COMMANDS:
                     errors.append(f"dòng {ln}: CHẶN lệnh {name.upper()}")
@@ -329,8 +385,22 @@ def lint(src: str, extra_functions: list[str] | None = None) -> dict:
             msg = f"dòng {sy.line}: CHẶN '{sy.value}' ({BLOCKED_FUNCS[sy.value]})"
             if msg not in errors:
                 errors.append(msg)
-        if sy.value in ("eval", "read") and not any("eval/read" in w for w in warnings):
-            warnings.append(f"dòng {sy.line}: dùng eval/read - mã được dựng động nên cổng kiểm tra không soát được")
+        if sy.value == "read" and not any("dùng read" in w for w in warnings):
+            warnings.append(f"dòng {sy.line}: dùng read - nếu chuỗi được dựng động thì cổng kiểm tra không soát được")
+
+    def _all_strs(nodes):
+        for nd in nodes:
+            if nd.kind == "str":
+                yield nd
+            elif nd.kind == "list":
+                yield from _all_strs(nd.children)
+    scan_re = re.compile(r"(?<![\w:-])(" + "|".join(sorted(map(re.escape, _STRING_SCAN), key=len, reverse=True))
+                         + r")(?![\w-])", re.IGNORECASE)
+    for st in _all_strs(tree):
+        m = scan_re.search(st.value)
+        if m:
+            errors.append(f"dòng {st.line}: CHẶN chuỗi chứa tên hàm bị chặn '{m.group(1)}' - có thể bị (read ...) "
+                          "thành lời gọi hàm")
 
     for name, ln in sorted(unknown.items(), key=lambda x: x[1]):
         warnings.append(f"dòng {ln}: hàm '{name}' không có trong AutoLISP chuẩn và không được định nghĩa "

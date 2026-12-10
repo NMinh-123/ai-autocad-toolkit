@@ -53,6 +53,93 @@ def test_lisp_gate():
     r = lint(h)
     check("harden: thêm UNDO + *error*, lint lại 0 cảnh báo", changed == ["OFFSETBT"] and r["ok"] and r["warnings"] == [],
           str(r["warnings"]))
+    # N4: các đường lách cổng kiểm tra
+    blocked = {
+        "ghi file (open \"w\")": '(setq f (open "C:/x/acaddoc.lsp" "w"))',
+        "open với mode động": '(setq f (open p m))',
+        "vl-file-copy": '(vl-file-copy "a.lsp" "acad.lsp")',
+        "load file ngoài": '(load "C:/tmp/evil.lsp")',
+        "eval": "(eval (list 'princ 1))",
+        "tên lệnh dựng động": '(command (strcat "_.SH" "ELL"))',
+        "setvar SECURELOAD": '(setvar "SECURELOAD" 0)',
+        "lệnh TRUSTEDPATHS": '(command "_.TRUSTEDPATHS" "C:/")',
+        "SETVAR qua command": '(command "_.SETVAR" "SECURELOAD" 0)',
+        "chuỗi chứa tên hàm chặn": '(setq s (read "startapp"))',
+        "vlax-invoke 'SendCommand": "(vlax-invoke (vla-get-activedocument (vlax-get-acad-object)) 'SendCommand \"x\")",
+        "vla-sendcommand": '(vla-sendcommand (vla-get-activedocument (vlax-get-acad-object)) "x ")',
+        "vlax-get-object": '(vlax-get-object "Excel.Application")',
+        "lệnh START": '(command "_.START" "notepad")',
+    }
+    for label, code in blocked.items():
+        check(f"lint N4: chặn {label}", not lint(code)["ok"], str(lint(code)["errors"]))
+    allowed = {
+        "open đọc": '(setq f (open "C:/x/a.txt" "r"))',
+        "command với điểm biến": '(command "_.PLINE") (foreach p pts (command p)) (command "")',
+        "chữ 'Load' bình thường": '(ai:text (list 0 0) "Load case 1" 3.5 100 "S-ANNO-TEXT")',
+        "setvar thường": '(setvar "OSMODE" 0)',
+    }
+    for label, code in allowed.items():
+        check(f"lint N4: vẫn cho {label}", lint(code)["ok"], str(lint(code)["errors"]))
+
+
+# --------------------------------------------------------------------------- 1b. phê duyệt rủi ro + hoàn tác
+def test_approval_and_undo():
+    from ai_autocad.bridge import live_tools
+    from ai_autocad.bridge.fake_backend import FakeBackend
+    import ai_autocad.bridge as br
+    old = getattr(br, "_backend", None)
+    br._backend = FakeBackend(os.path.join(tempfile.mkdtemp(), "u.dxf"))
+    try:
+        live_tools._steps.clear()
+        line = '(ai:begin)(ai:line (list 0 0) (list 1000 0) "S-BEAM")(ai:end)'
+        live_tools.run_lisp(line)
+        live_tools.run_lisp('(ai:begin)(ai:circle (list 0 0) 100 "S-COLS")(ai:end)')
+        n = br._backend.status()["modelspace_entities"]
+        erase = '(command "_.ERASE" "_ALL" "")'
+        for label, appr in (("không có cách hỏi", None), ("người dùng từ chối", lambda q: False)):
+            try:
+                live_tools.run_lisp(erase, approve=appr)
+                ok = False
+            except live_tools.GateError:
+                ok = True
+            check(f"rủi ro: {label} → bị từ chối", ok)
+        asked = []
+        live_tools.run_lisp("(command \"_.ERASE\" \"_L\" \"\") T", approve=lambda q: asked.append(q) or True)
+        check("rủi ro: người dùng đồng ý → chạy, câu hỏi có tên thao tác", asked and "ERASE" in asked[0])
+        live_tools._steps.pop()          # bỏ bước ERASE (fake không hoàn tác được xoá)
+        br._backend._undo_stack.pop()
+        live_tools._steps[-1]["fp"] = live_tools._fingerprint()
+        r = live_tools.undo_last_step()
+        check("undo: hoàn tác bước vẽ cuối của AI (hình tròn)",
+              r["ok"] and br._backend.status()["modelspace_entities"] == n - 1, str(r))
+        br._backend.run_lisp('(entmakex (list (cons 0 "LINE") (cons 8 "0") (cons 10 (list 0 0 0)) (cons 11 (list 5 5 0))))')
+        try:
+            live_tools.undo_last_step()
+            ok = False
+        except live_tools.GateError as e:
+            ok = "người dùng" in str(e)
+        check("undo: từ chối khi người dùng đã vẽ thêm sau bước của AI", ok)
+    finally:
+        br._backend = old
+        live_tools._steps.clear()
+
+
+# --------------------------------------------------------------------------- 1c. kho token
+def test_tokens(tmp):
+    from ai_autocad import auth
+    os.environ["AI_CAD_TOKENS"] = os.path.join(tmp, "tok.json")
+    t = auth.create("laptop", ["cad:read"])
+    check("token: lookup đúng scope", auth.lookup(t) == {**auth.lookup(t), "scopes": ["cad:read"]})
+    check("token: file không chứa token gốc", t not in read(auth.store_path()))
+    check("token: token sai bị từ chối", auth.lookup(t[:-2] + "xx") is None and auth.lookup("") is None)
+    try:
+        auth.create("x", ["root"])
+        ok = False
+    except ValueError:
+        ok = True
+    check("token: scope lạ bị từ chối", ok)
+    auth.revoke("laptop")
+    check("token: thu hồi có hiệu lực ngay", auth.lookup(t) is None)
 
 
 # --------------------------------------------------------------------------- 2. DSL + tiêu chuẩn CAD
@@ -158,7 +245,7 @@ async def _mcp(tmp):
     params = StdioServerParameters(command=sys.executable, args=["-m", "ai_autocad.mcp_server"], env=env)
     async with Client(params) as c:
         names = [t.name for t in (await c.list_tools()).tools]
-        check("MCP: có 17 tool", len(names) == 17, str(names))
+        check("MCP: có 18 tool", len(names) == 18, str(names))
 
         async def call(n, a, expect_err=False):
             r = await c.call_tool(n, a)
@@ -190,18 +277,98 @@ async def _mcp(tmp):
         r = json.loads(await call("acad_list_entities", {"layer": "S-BEAM"}))
         check("MCP acad_list_entities thấy đường dầm vừa vẽ", r["total"] >= 1, str(r))
         await call("acad_screenshot", {})
-        return st
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        def hint(tool, name):     # mcp 2.x: snake_case; 1.x: camelCase
+            a = tools[tool].annotations
+            return getattr(a, name, getattr(a, "".join(w.title() if i else w for i, w in enumerate(name.split("_"))), None))
+        check("MCP: annotation acad_run_lisp destructive, acad_status readOnly",
+              hint("acad_run_lisp", "destructive_hint") and not hint("acad_run_lisp", "read_only_hint")
+              and hint("acad_status", "read_only_hint"))
+        meta = getattr(tools["acad_run_lisp"], "meta", None) or {}
+        check("MCP: acad_run_lisp không ép hỏi mỗi lần (mặc định AI_CAD_LISP_APPROVAL=risky)",
+              "anthropic/requiresUserInteraction" not in meta, str(meta))
+        await call("acad_undo_last", {})
+
+    # elicitation: server tự hỏi người dùng khi LISP rủi ro (model không tự đặt cờ được)
+    from mcp import types as mt
+    for answer, expect_err in (("accept", False), ("decline", True)):
+        async def cb(ctx, prm, _a=answer):
+            return mt.ElicitResult(action=_a, content={"approve": True} if _a == "accept" else None)
+        async with Client(params, elicitation_callback=cb) as c2:
+            r = await c2.call_tool("acad_run_lisp", {"code": '(command "_.ERASE" "_L" "") T'})
+            err = bool(getattr(r, "isError", getattr(r, "is_error", False)))
+            check(f"MCP elicitation: người dùng {answer} → {'từ chối' if expect_err else 'chạy'}", err == expect_err,
+                  "".join(getattr(x, "text", "") for x in r.content)[:200])
+    return st
+
+
+async def _mcp_http(tmp):
+    """N1: HTTP bắt buộc bearer token; scope giới hạn tool."""
+    import socket
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+    from ai_autocad import auth
+    os.environ["AI_CAD_TOKENS"] = os.path.join(tmp, "http_tok.json")
+    t_read = auth.create("r", ["cad:read"])
+    t_exec = auth.create("x", ["cad:read", "cad:exec"])
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        port = so.getsockname()[1]
+    env = {**os.environ, "AI_CAD_BACKEND": "fake", "AI_CAD_OUT": os.path.join(tmp, "httpout")}
+    proc = subprocess.Popen([sys.executable, "-m", "ai_autocad.mcp_server", "--transport", "streamable-http",
+                             "--port", str(port)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    url = f"http://127.0.0.1:{port}/mcp"
+    try:
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                await asyncio.sleep(0.1)
+        async with httpx2.AsyncClient() as h:
+            r = await h.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                             headers={"Accept": "application/json, text/event-stream"})
+        check("HTTP: không có token → 401", r.status_code == 401, str(r.status_code))
+
+        async def run(tok, tool, args):
+            hc = httpx2.AsyncClient(headers={"Authorization": f"Bearer {tok}"}, timeout=60)
+            async with Client(streamable_http_client(url, http_client=hc)) as c:
+                res = await c.call_tool(tool, args)
+                return bool(getattr(res, "isError", getattr(res, "is_error", False))), \
+                    "".join(getattr(x, "text", "") for x in res.content)
+        err, _ = await run(t_read, "acad_status", {})
+        check("HTTP: token cad:read gọi acad_status được", not err)
+        err, txt = await run(t_read, "acad_run_lisp", {"code": "(+ 1 2)"})
+        check("HTTP: token cad:read KHÔNG chạy được LISP", err and "cad:exec" in txt, txt[:150])
+        err, txt = await run(t_exec, "acad_run_lisp", {"code": "(+ 1 2)"})
+        check("HTTP: token cad:exec chạy được LISP", not err and "3" in txt, txt[:150])
+        try:
+            await run("aicad_sai", "acad_status", {})
+            ok = False
+        except Exception:  # noqa: BLE001
+            ok = True
+        check("HTTP: token sai bị từ chối", ok)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+    r = subprocess.run([sys.executable, "-m", "ai_autocad.mcp_server", "--transport", "streamable-http",
+                        "--host", "0.0.0.0", "--no-auth"], env=env, capture_output=True, text=True, timeout=30)
+    check("HTTP: --no-auth với host 0.0.0.0 bị từ chối", r.returncode != 0 and "127.0.0.1" in r.stderr, r.stderr[-200:])
 
 
 def main():
     tmp = tempfile.mkdtemp(prefix="ai_cad_test_")
     try:
         test_lisp_gate()
+        test_approval_and_undo()
+        test_tokens(tmp)
         test_dsl_and_standard(tmp)
         test_fake_backend_real_lisp(tmp)
         if "--no-mcp" not in sys.argv:
             st = asyncio.run(_mcp(tmp))
             print(f"(backend MCP: {st.get('backend')} - {st.get('version')})")
+            asyncio.run(_mcp_http(tmp))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     fails = [r for r in RESULTS if not r[0]]

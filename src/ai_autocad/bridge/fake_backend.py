@@ -91,6 +91,9 @@ class FakeBackend:
                 "note": "Backend giả lập: không phải AutoCAD thật"}
 
     def run_lisp(self, code: str, timeout: float = 60.0) -> dict:
+        # như CAD thật: mỗi job là một bước UNDO (giả lập: nhớ các handle có trước job)
+        self._undo_stack = getattr(self, "_undo_stack", [])
+        self._undo_stack.append({e.dxf.handle for e in self.msp})
         try:
             nodes = parse(code)
             val = None
@@ -103,6 +106,20 @@ class FakeBackend:
 
     def prompt(self, text: str) -> None:
         self.prompts.append(text)
+
+    def undo_fingerprint(self):
+        hs = [int(e.dxf.handle, 16) for e in self.msp]
+        return (self.dxf_path, len(hs), max(hs) if hs else 0)
+
+    def undo(self, n: int = 1) -> None:
+        """Giả lập lệnh U: xoá đối tượng tạo ra trong job gần nhất (không hoàn tác được entmod)."""
+        for _ in range(n):
+            if not getattr(self, "_undo_stack", None):
+                return
+            before = self._undo_stack.pop()
+            for e in [e for e in self.msp if e.dxf.handle not in before]:
+                self.msp.delete_entity(e)
+        self.doc.saveas(self.dxf_path)
 
     def screenshot(self, path: str) -> str:
         from ..toolkit.preview import render_png

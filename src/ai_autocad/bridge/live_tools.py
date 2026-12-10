@@ -2,8 +2,12 @@
 
 Mọi LISP đều đi qua cổng kiểm tra (lint_lisp) trước khi chạy:
   - có lỗi → từ chối;
-  - có thao tác rủi ro (ERASE, PURGE, entdel, QSAVE...) → chỉ chạy khi confirm_risky=True,
-    tức AI đã hỏi và người dùng đã đồng ý.
+  - có thao tác rủi ro (ERASE, PURGE, entdel, QSAVE...) → chỉ chạy khi NGƯỜI DÙNG duyệt trực tiếp qua hàm
+    `approve` do phía gọi cung cấp (MCP: elicitation của client; agent nhúng: hộp thoại Có/Không trên Windows).
+    Model không tự đặt được cờ nào để vượt bước này.
+
+Mỗi job LISP là một bước UNDO trong CAD (đã kiểm chứng trên AutoCAD 2027 và ZWCAD 2026). Các bước do AI chạy
+được ghi vào nhật ký để undo_last_step() hoàn tác đúng bước của AI, và từ chối nếu người dùng đã sửa bản vẽ sau đó.
 """
 from __future__ import annotations
 
@@ -11,6 +15,7 @@ import base64
 import os
 import tempfile
 import time
+from typing import Callable
 
 from ..toolkit import build_lisp, validate
 from ..toolkit.lisp_gate import lint
@@ -32,18 +37,82 @@ def status() -> dict:
     return get_backend().status()
 
 
-def run_lisp(code: str, confirm_risky: bool = False, extra_functions: list[str] | None = None,
-             timeout: float = 120.0) -> dict:
+# ---------------------------------------------------------------------- nhật ký bước UNDO của AI
+_steps: list[dict] = []          # mỗi job LISP AI chạy: {"write": bool, "fp": dấu vân tay bản vẽ SAU job}
+
+
+def _fingerprint():
+    be = get_backend()
+    try:
+        return be.undo_fingerprint() if hasattr(be, "undo_fingerprint") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _job(code: str, timeout: float = 120.0, write: bool = False) -> dict:
+    """Chạy một job LISP qua backend và ghi nhận nó là một bước UNDO của AI."""
+    res = get_backend().run_lisp(code, timeout=timeout)
+    _steps.append({"write": write, "fp": _fingerprint(), "t": time.time()})
+    del _steps[:-200]
+    return res
+
+
+def check_lisp(code: str, extra_functions: list[str] | None = None) -> dict:
+    """Lint; lỗi → GateError. Trả về kết quả lint (có danh sách `risky`)."""
     gate = lint(code, extra_functions)
     if not gate["ok"]:
-        raise GateError("LISP bị cổng kiểm tra từ chối: " + "; ".join(gate["errors"]))
-    if gate["risky"] and not confirm_risky:
-        raise GateError("LISP có thao tác rủi ro " + ", ".join(gate["risky"]) +
-                        ". Hỏi người dùng; nếu họ đồng ý thì gọi lại với confirm_risky=true.")
-    res = get_backend().run_lisp(code, timeout=timeout)
+        raise GateError("LISP bị cổng kiểm tra từ chối: " + "; ".join(gate["errors"]) +
+                        ". Sửa rồi gọi lại; ưu tiên hàm ai:* (get_lisp_std).")
+    return gate
+
+
+def risky_question(code: str, gate: dict) -> str:
+    short = code if len(code) <= 1500 else code[:1500] + "\n...(đã cắt)"
+    return ("AI muốn chạy LISP có thao tác RỦI RO: " + ", ".join(gate["risky"]) +
+            ".\nDùng lệnh U để hoàn tác nếu sai.\n\n" + short + "\n\nĐồng ý chạy?")
+
+
+def run_lisp(code: str, extra_functions: list[str] | None = None, timeout: float = 120.0,
+             approve: Callable[[str], bool] | None = None) -> dict:
+    """Chạy LISP do AI viết. `approve(câu hỏi) -> bool` hỏi NGƯỜI DÙNG khi mã có thao tác rủi ro;
+    không có approve thì thao tác rủi ro bị từ chối."""
+    gate = check_lisp(code, extra_functions)
+    if gate["risky"]:
+        if approve is None:
+            raise GateError("LISP có thao tác rủi ro " + ", ".join(gate["risky"]) + " nhưng không có cách hỏi người "
+                            "dùng duyệt trực tiếp, nên bị từ chối. Đưa mã cho người dùng tự xem và chạy.")
+        if not approve(risky_question(code, gate)):
+            raise GateError("Người dùng KHÔNG đồng ý thao tác rủi ro " + ", ".join(gate["risky"]) + ". Không thử lại.")
+    res = _job(code, timeout=timeout, write=True)
     # chạy trực tiếp thì không cần định nghĩa lệnh c:XXX - bỏ cảnh báo đó
     res["lint_warnings"] = [w for w in gate["warnings"] if not w.startswith("Không định nghĩa lệnh")]
+    if gate["risky"]:
+        res["approved_by_user"] = gate["risky"]
     return res
+
+
+def undo_last_step() -> dict:
+    """Hoàn tác bước VẼ/SỬA gần nhất của AI (một job LISP = một bước UNDO). Các job chỉ đọc nằm trên nó
+    (pick_point/list qua LISP) cũng là bước UNDO nên được hoàn tác cùng. Từ chối nếu bản vẽ đã đổi sau bước
+    cuối của AI (người dùng vẽ thêm), để không hoàn tác nhầm việc của người dùng."""
+    if not any(s["write"] for s in _steps):
+        raise GateError("Chưa có bước vẽ/sửa nào của AI trong phiên này để hoàn tác.")
+    be = get_backend()
+    if not hasattr(be, "undo"):
+        raise GateError("Backend không hỗ trợ hoàn tác; nhờ người dùng gõ U.")
+    now = _fingerprint()
+    if now is None or now != _steps[-1]["fp"]:
+        raise GateError("Bản vẽ đã thay đổi sau bước cuối của AI (người dùng vẽ/sửa thêm hoặc đổi bản vẽ), nên không "
+                        "tự hoàn tác. Nhờ người dùng gõ U nếu muốn.")
+    n = 0
+    while _steps:
+        st = _steps.pop()
+        be.undo(1)
+        n += 1
+        if st["write"]:
+            break
+    return {"ok": True, "undo_steps": n, "remaining_ai_steps": sum(s["write"] for s in _steps),
+            "status": be.status()}
 
 
 def list_entities(layer: str | None = None, limit: int = 100) -> dict:
@@ -54,7 +123,7 @@ def list_entities(layer: str | None = None, limit: int = 100) -> dict:
             return be.list_entities(layer, limit)
         except Exception:  # noqa: BLE001 - CAD không hỗ trợ đủ mô hình COM → dùng LISP
             pass
-    r = be.run_lisp(lisp_io.query_entities_code(layer, limit))
+    r = _job(lisp_io.query_entities_code(layer, limit))
     if not r["ok"]:
         raise GateError("Không truy vấn được: " + r.get("error", ""))
     total, items = r["result"] if isinstance(r["result"], list) and len(r["result"]) == 2 else (0, [])
@@ -76,7 +145,7 @@ def get_vars(names: list[str]) -> dict:
         except Exception:  # noqa: BLE001
             pass
     code = "(list " + " ".join(f'(getvar {lisp_io.lisp_str(n)})' for n in names) + ")"
-    r = be.run_lisp(code)
+    r = _job(code)
     if not r["ok"]:
         raise GateError("Không đọc được biến: " + r.get("error", ""))
     return dict(zip([n.upper() for n in names], r["result"] or []))
@@ -95,7 +164,7 @@ def pick_point(prompt: str = "Chọn điểm") -> dict:
                 detail = getattr(be, "last_point_error", "")
                 raise GateError("Người dùng không chọn điểm (Esc/Enter)." + (f" [{detail}]" if detail else ""))
             return {"point": [round(float(v), 3) for v in p]}
-    r = get_backend().run_lisp(f"(getpoint {lisp_io.lisp_str(chr(10) + '[AI] ' + prompt + ': ')})", timeout=300)
+    r = _job(f"(getpoint {lisp_io.lisp_str(chr(10) + '[AI] ' + prompt + ': ')})", timeout=300)
     if not r["ok"]:
         raise GateError("Người dùng huỷ hoặc lỗi: " + r.get("error", ""))
     if not r["result"]:
@@ -118,7 +187,7 @@ def draw_plan(spec: dict) -> dict:
     build_lisp(spec, path)
     with open(path, encoding="utf-8") as f:
         code = f.read()
-    r = run_lisp(code + "\n(c:AIPLAN)\n", confirm_risky=False)
+    r = run_lisp(code + "\n(c:AIPLAN)\n")
     if not r["ok"]:
         raise GateError("Vẽ thất bại: " + r.get("error", ""))
     return {"ok": True, "rooms": len(spec["rooms"])}
@@ -147,12 +216,13 @@ CLAUDE_TOOLS = [
      "description": ("Chạy mã AutoLISP trong bản vẽ đang mở và trả về giá trị của biểu thức cuối. Mã tự động qua cổng "
                      "kiểm tra: lỗi → bị từ chối. Ưu tiên dùng hàm ai:* (ai:line p1 p2 layer), (ai:pline pts closed layer), "
                      "(ai:circle c r layer), (ai:text p s h_paper scale layer), (ai:text-j p s h_paper scale layer \"MC\") (chữ căn giữa tại p), (ai:layer name), bọc bằng "
-                     "(ai:begin)...(ai:end) để có UNDO. Đơn vị mm. Thao tác xoá/sửa hàng loạt cần confirm_risky=true "
-                     "SAU KHI người dùng đồng ý."),
-     "input_schema": {"type": "object", "properties": {
-         "code": {"type": "string"},
-         "confirm_risky": {"type": "boolean", "description": "Chỉ đặt true khi người dùng đã đồng ý thao tác rủi ro"}},
-         "required": ["code"], "additionalProperties": False}},
+                     "(ai:begin)...(ai:end). Đơn vị mm. Mỗi lần gọi là MỘT bước UNDO. Thao tác rủi ro (xoá, PURGE, lưu file...) "
+                     "sẽ tự hiện hộp thoại để người dùng duyệt; người dùng từ chối thì đừng thử lại."),
+     "input_schema": {"type": "object", "properties": {"code": {"type": "string"}},
+                      "required": ["code"], "additionalProperties": False}},
+    {"name": "acad_undo_last", "description": ("Hoàn tác bước vẽ/sửa GẦN NHẤT do AI chạy (không đụng việc của người dùng; "
+                                               "nếu người dùng đã sửa bản vẽ sau đó thì bị từ chối)."),
+     "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "acad_list_entities", "description": "Liệt kê đối tượng trong model space (handle, loại, layer, khung bao).",
      "input_schema": {"type": "object", "properties": {
          "layer": {"type": "string"}, "limit": {"type": "integer"}}, "additionalProperties": False}},
@@ -185,8 +255,8 @@ if os.environ.get("AI_CAD_ALLOW_UI") == "1":
     ]
 
 
-def execute_for_claude(name: str, args: dict) -> tuple[list | str, bool]:
-    """Chạy tool theo tên; trả về (content cho tool_result, is_error)."""
+def execute_for_claude(name: str, args: dict, approve: Callable[[str], bool] | None = None) -> tuple[list | str, bool]:
+    """Chạy tool theo tên; trả về (content cho tool_result, is_error). `approve` hỏi người dùng khi LISP rủi ro."""
     import json
     try:
         if name == "acad_screenshot":
@@ -194,7 +264,9 @@ def execute_for_claude(name: str, args: dict) -> tuple[list | str, bool]:
             with open(p, "rb") as f:
                 data = base64.standard_b64encode(f.read()).decode()
             return [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}], False
-        fn = {"acad_status": status, "acad_run_lisp": run_lisp, "acad_list_entities": list_entities,
+        if name == "acad_run_lisp":
+            args = {"code": args.get("code", ""), "approve": approve}
+        fn = {"acad_status": status, "acad_run_lisp": run_lisp, "acad_undo_last": undo_last_step, "acad_list_entities": list_entities,
               "acad_pick_point": pick_point, "acad_draw_plan": draw_plan, "acad_get_vars": get_vars, "acad_ui_click": ui_click,
               "acad_ui_type": ui_type}.get(name)
         if fn is None:

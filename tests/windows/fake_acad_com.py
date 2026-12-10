@@ -94,10 +94,17 @@ class Utility(_Dyn):
     members = {"prompt": lambda s, text: s.app.prompt(str(text))}
 
 
+class Entity(_Dyn):
+    def __init__(self, app, ent):
+        self.app, self.ent = app, ent
+    members = {"handle": lambda s: s.ent.dxf.handle}
+
+
 class ModelSpace(_Dyn):
     def __init__(self, app):
         self.app = app
-    members = {"count": lambda s: len(s.app.fb.msp)}
+    members = {"count": lambda s: len(s.app.fb.msp),
+               "item": lambda s, i: _wrap(Entity(s.app, list(s.app.fb.msp)[int(i)]))}
 
 
 class Document(_Dyn):
@@ -158,6 +165,9 @@ class Application(_Dyn):
             try:
                 if cmd.startswith("("):
                     r = self.fb.run_lisp(cmd)
+                elif cmd.lower().lstrip("_.") == "u":          # lệnh U: hoàn tác một bước
+                    self.fb.undo(1)
+                    r = {"ok": True}
                 else:
                     r = {"ok": True}
                     for word in cmd.split():
