@@ -173,6 +173,10 @@ python tests\windows\run_windows_tests.py      # Windows: AutoCAD COM giả lậ
 python tests\windows\run_real_autocad.py       # Windows + CAD thật; ZWCAD: đặt AI_CAD_PROGID=ZWCAD.Application
 ```
 
+```bash
+python tests/agent/hard_scenarios.py --mcp http://<máy-CAD>:8765/mcp --new-doc-cmd "<lệnh tạo bản vẽ mới>"   # Claude thật + CAD thật, 5 tình huống khó
+```
+
 Hai lệnh Windows phải chạy trong phiên desktop (không chạy qua SSH/dịch vụ), vì COM giữa các tiến trình, cửa sổ và chụp màn hình đều gắn với phiên đăng nhập.
 
 ## Giới hạn
