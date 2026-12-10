@@ -4,7 +4,7 @@
 
 <img src="docs/images/nha_pho_5x12.png" alt="Bản vẽ mặt bằng nhà phố 5x12m do kit sinh ra" width="320" align="right">
 
-> Trạng thái: **0.1.2, thử nghiệm.** Đã kiểm thử: Linux (49/49, AutoCAD giả lập); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (37/37, gồm 17 tool MCP: 48/48)**; **Windows 11 + ZWCAD 2026 thật (37/37)**. Hãy thử trên bản sao bản vẽ trước.
+> Trạng thái: **0.1.3, thử nghiệm.** Đã kiểm thử: Linux (49/49, AutoCAD giả lập); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (37/37, gồm 17 tool MCP: 48/48)**; **Windows 11 + ZWCAD 2026 thật (37/37)**. Hãy thử trên bản sao bản vẽ trước.
 
 ---
 
@@ -81,6 +81,23 @@ ai-autocad mcp-config --claude-code
 ```
 
 Không có AutoCAD hoặc đang ở Linux/macOS: thêm `--fake` để dùng AutoCAD giả lập.
+
+### 2b. Claude Code (gói claude.ai) điều khiển CAD ở máy khác qua HTTP
+
+Dùng khi CAD chạy trên máy Windows khác hoặc trong VM, còn Claude Code chạy ở máy của bạn bằng gói Pro/Max (không cần API key).
+
+1. Trên máy Windows, chạy trong **phiên desktop** (không qua SSH/dịch vụ):
+   ```bash
+   ai-autocad-mcp --transport streamable-http --host 0.0.0.0 --port 8765 --allowed-host <IP-máy-Windows>:8765
+   ```
+2. Trên máy chạy Claude Code:
+   ```bash
+   claude mcp add --transport http ai-autocad http://<IP-máy-Windows>:8765/mcp
+   ```
+
+> ⚠️ Server HTTP **không có xác thực**: ai vào được cổng này là điều khiển được CAD. Chỉ mở firewall cho đúng máy tin cậy, và tắt server khi không dùng.
+
+Đã kiểm chứng: Claude Opus 5.5 (gói claude.ai) qua MCP HTTP tự vẽ mặt bằng 5 phòng, mặt cắt dầm có cốt thép và trục định vị trên AutoCAD 2027 thật, rồi tự đọc lại số đối tượng và chụp màn hình để kiểm tra.
 
 ### 3. Công cụ dòng lệnh (không cần AutoCAD)
 

@@ -322,8 +322,29 @@ if os.environ.get("AI_CAD_ALLOW_UI") == "1":
         return _live(live_tools.ui_type, text, enter, escape_first, to_command_line)
 
 
-def main():
-    server.run()
+def main(argv=None):
+    """ai-autocad-mcp [--transport stdio|streamable-http] [--host H] [--port P] [--allowed-host HOST:PORT ...]
+
+    Mặc định stdio (Claude Desktop / Claude Code chạy server như tiến trình con).
+    streamable-http dùng khi CAD chạy ở máy khác (vd VM Windows) với client Claude: server PHẢI chạy trong phiên
+    desktop của Windows (COM/ROT gắn với phiên đăng nhập). KHÔNG có xác thực - chỉ bind/mở firewall cho mạng tin cậy,
+    vì ai truy cập được cổng này là điều khiển được CAD."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="ai-autocad-mcp")
+    ap.add_argument("--transport", choices=["stdio", "streamable-http"], default=os.environ.get("AI_CAD_MCP_TRANSPORT", "stdio"))
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--allowed-host", action="append", default=[],
+                    help="Host header được chấp nhận (chống DNS rebinding), vd 172.17.0.2:8765; lặp lại được")
+    a = ap.parse_args(argv)
+    if a.transport == "stdio":
+        server.run()
+        return
+    from mcp.server.transport_security import TransportSecuritySettings
+    hosts = [f"127.0.0.1:{a.port}", f"localhost:{a.port}", f"{a.host}:{a.port}"] + a.allowed_host
+    server.run(transport="streamable-http", host=a.host, port=a.port,
+               transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                                                            allowed_hosts=hosts, allowed_origins=[]))
 
 
 if __name__ == "__main__":

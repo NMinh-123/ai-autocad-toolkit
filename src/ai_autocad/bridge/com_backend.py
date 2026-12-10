@@ -156,7 +156,12 @@ class ComBackend:
     def status(self) -> dict:
         acad = self._acad()
         doc = self._retry(lambda: acad.ActiveDocument)
-        return {"backend": self.name, "connected": True, "progid": getattr(self, "progid_used", self.progid),
+        try:
+            product = os.path.basename(os.path.dirname(self._retry(lambda: acad.FullName)))   # vd "AutoCAD 2027"
+        except Exception:  # noqa: BLE001
+            product = None
+        return {"backend": self.name, "connected": True, "product": product,
+                "progid": getattr(self, "progid_used", self.progid),
                 "version": self._retry(lambda: acad.Version),
                 "document": self._retry(lambda: doc.FullName) or self._retry(lambda: doc.Name),
                 "modelspace_entities": self._retry(lambda: doc.ModelSpace.Count),
@@ -261,18 +266,51 @@ class ComBackend:
         self._retry(lambda: doc.Utility.Prompt("\n[AI] " + text.replace("\n", "\n[AI] ") + "\n"))
 
     def screenshot(self, path: str) -> str:
+        """Chụp NỘI DUNG cửa sổ CAD. Dùng PrintWindow(PW_RENDERFULLCONTENT) nên đúng cửa sổ dù bị che
+        (đã gặp: MCP server chạy nền không đưa được AutoCAD lên trước, chụp theo vùng màn hình ra ảnh của
+        ZWCAD nằm đè). Nếu PrintWindow không được thì đưa CAD lên trước có kiểm chứng rồi chụp vùng màn hình;
+        không được nữa thì báo lỗi thay vì trả ảnh sai cửa sổ."""
         import win32gui
-        from PIL import ImageGrab
         hwnd = self._retry(lambda: self._acad().HWND)
-        try:
-            win32gui.SetForegroundWindow(hwnd)
-            time.sleep(0.3)
-        except Exception:  # noqa: BLE001 - Windows đôi khi cấm đổi foreground; vẫn chụp được
-            pass
+        self._main_hwnd = hwnd
         rect = win32gui.GetWindowRect(hwnd)
-        ImageGrab.grab(bbox=rect, all_screens=True).save(path)
         self._last_rect = rect
+        img = self._print_window(hwnd, rect)
+        if img is None:
+            from PIL import ImageGrab
+            self._focus_cad()                      # raise nếu không đưa được lên trước
+            time.sleep(0.3)
+            img = ImageGrab.grab(bbox=rect, all_screens=True)
+        img.save(path)
         return path
+
+    @staticmethod
+    def _print_window(hwnd, rect):
+        import ctypes
+
+        import win32gui
+        import win32ui
+        from PIL import Image, ImageStat
+        w, h = rect[2] - rect[0], rect[3] - rect[1]
+        if w <= 0 or h <= 0:
+            return None
+        hdc = win32gui.GetWindowDC(hwnd)
+        try:
+            src = win32ui.CreateDCFromHandle(hdc)
+            mem = src.CreateCompatibleDC()
+            bmp = win32ui.CreateBitmap()
+            bmp.CreateCompatibleBitmap(src, w, h)
+            mem.SelectObject(bmp)
+            ok = ctypes.windll.user32.PrintWindow(hwnd, mem.GetSafeHdc(), 2)   # PW_RENDERFULLCONTENT
+            img = Image.frombuffer("RGB", (w, h), bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1) if ok else None
+            win32gui.DeleteObject(bmp.GetHandle())
+            mem.DeleteDC()
+            src.DeleteDC()
+        finally:
+            win32gui.ReleaseDC(hwnd, hdc)
+        if img is not None and ImageStat.Stat(img.convert("L")).stddev[0] < 2:   # ảnh đen/trơn: coi như thất bại
+            return None
+        return img
 
     # ------------------------------------------------------------------ điều khiển chuột/phím (tùy chọn)
     def _focus_cad(self) -> int:
