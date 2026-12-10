@@ -151,9 +151,13 @@ def build_std_lisp(path: str, std: dict | None = None) -> str:
   (setq ai:*saved* (mapcar '(lambda (v) (cons v (getvar v))) '("CMDECHO" "OSMODE" "CLAYER" "ORTHOMODE")))
   (setq doc (vla-get-activedocument (vlax-get-acad-object)))
   (vla-startundomark doc)
+  ;; Khi lỗi: dọn dẹp (khôi phục biến, đóng nhóm UNDO), rồi nếu đang chạy job của cầu nối AI thì báo ERR về.
+  ;; Không gọi handler *error* lạ của ứng dụng khác.
   (setq *error* (lambda (m)
                   (if (not (wcmatch (strcase m) "*CANCEL*,*QUIT*,*EXIT*")) (ai:msg (strcat "Lỗi: " m)))
                   (ai:end)
+                  (if (and ai:*bridge-path* ai:bridge-write)
+                    (progn (ai:bridge-write ai:*bridge-path* nil m) (setq ai:*bridge-path* nil)))
                   (princ)))
   (setvar "CMDECHO" 0)
   T)
@@ -168,7 +172,10 @@ def build_std_lisp(path: str, std: dict | None = None) -> str:
 (defun ai:layer (name / d)
   (if (setq d (assoc (strcase name) ai:*std-layers*))
     (progn
-      (if (not (tblsearch "LTYPE" (caddr d))) (vl-catch-all-apply 'command (list "_.-LINETYPE" "_L" (caddr d) "acadiso.lin" "")))
+      ;; nạp linetype bằng ActiveX: (command ...) bị AutoCAD cấm khi đang trong vl-catch-all-apply
+      (if (not (tblsearch "LTYPE" (caddr d)))
+        (vl-catch-all-apply 'vla-load (list (vla-get-linetypes (vla-get-activedocument (vlax-get-acad-object)))
+                                            (caddr d) "acadiso.lin")))
       (if (not (tblsearch "LAYER" (car d)))
         (entmake (list '(0 . "LAYER") '(100 . "AcDbSymbolTableRecord") '(100 . "AcDbLayerTableRecord")
                        (cons 2 (car d)) '(70 . 0) (cons 62 (cadr d))

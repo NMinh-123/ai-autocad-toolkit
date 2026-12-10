@@ -44,6 +44,8 @@ def test_lisp_gate():
     check("lint: chặn gọi lén (apply 'vl-file-delete ...)", any("vl-file-delete" in e for e in sneaky["errors"]))
     check("lint: (list (\"A\" 1)) bị báo bad function", not lint('(setq x (list ("A" 1)))')["ok"])
     check("lint: '((\"A\" 1)) là dữ liệu hợp lệ", lint("(setq x '((\"A\" 1) (\"B\" 2)))")["ok"])
+    check("lint: (vl-catch-all-apply 'command ...) bị chặn (AutoCAD: bad order function)",
+          not lint("(vl-catch-all-apply 'command (list \"_.LINE\"))")["ok"])
     plain = read(os.path.join(EX, "lisp", "ai_plain.lsp"))
     h, changed = harden(plain)
     r = lint(h)
@@ -108,6 +110,10 @@ def test_fake_backend_real_lisp(tmp):
                 '(ai:circle (list 110 110) 9 "S-REBR") (ai:end) (list 1 2.5 "ok" (cons "a" 1))')
     check("job qua ai:bridge-run: trả đúng giá trị", r.get("result") == [1, 2.5, "ok", ["a", 1]], str(r))
     check("job lỗi được báo ERR", not run_job("(/ 1 0)")["ok"])
+    fb.sysvars["OSMODE"] = 35
+    r = run_job('(ai:begin) (setvar "OSMODE" 0) (/ 1 0) "khong toi day"')
+    check("job có ai:begin lỗi giữa chừng: vẫn báo ERR + khôi phục OSMODE (*error* nối tiếp)",
+          not r["ok"] and fb.sysvars["OSMODE"] == 35, f"{r} OSMODE={fb.sysvars['OSMODE']}")
     ents = run_job(lisp_io.query_entities_code(None, 10))["result"]
     check("ai:bridge-entities thật: 2 đối tượng, khung bao đúng",
           ents[0] == 2 and ents[1][0][3] == [[0.0, 0.0, 0.0], [220.0, 220.0, 0.0]], str(ents))
@@ -145,7 +151,7 @@ async def _mcp(tmp):
     params = StdioServerParameters(command=sys.executable, args=["-m", "ai_autocad.mcp_server"], env=env)
     async with Client(params) as c:
         names = [t.name for t in (await c.list_tools()).tools]
-        check("MCP: có 16 tool", len(names) == 16, str(names))
+        check("MCP: có 17 tool", len(names) == 17, str(names))
 
         async def call(n, a, expect_err=False):
             r = await c.call_tool(n, a)
@@ -171,6 +177,8 @@ async def _mcp(tmp):
         await call("acad_run_lisp", {"code": '(ai:begin)(ai:line (list 0 0) (list 1000 0) "S-BEAM")(ai:end)'})
         await call("acad_run_lisp", {"code": '(command "_.ERASE" "_ALL" "")'}, expect_err=True)
         await call("acad_run_lisp", {"code": "(let ((a 1)) a)"}, expect_err=True)
+        r = json.loads(await call("acad_get_vars", {"names": ["CLAYER", "OSMODE"]}))
+        check("MCP acad_get_vars trả về CLAYER/OSMODE", set(r) == {"CLAYER", "OSMODE"}, str(r))
         await call("acad_draw_plan", {"spec": spec})
         r = json.loads(await call("acad_list_entities", {"layer": "S-BEAM"}))
         check("MCP acad_list_entities thấy đường dầm vừa vẽ", r["total"] >= 1, str(r))

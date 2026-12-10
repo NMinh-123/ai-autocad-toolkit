@@ -48,7 +48,13 @@ def run_lisp(code: str, confirm_risky: bool = False, extra_functions: list[str] 
 
 def list_entities(layer: str | None = None, limit: int = 100) -> dict:
     limit = max(1, min(int(limit), 2000))
-    r = get_backend().run_lisp(lisp_io.query_entities_code(layer, limit))
+    be = get_backend()
+    if hasattr(be, "list_entities"):          # COM thuần: không tạo bước UNDO
+        try:
+            return be.list_entities(layer, limit)
+        except Exception:  # noqa: BLE001 - CAD không hỗ trợ đủ mô hình COM → dùng LISP
+            pass
+    r = be.run_lisp(lisp_io.query_entities_code(layer, limit))
     if not r["ok"]:
         raise GateError("Không truy vấn được: " + r.get("error", ""))
     total, items = r["result"] if isinstance(r["result"], list) and len(r["result"]) == 2 else (0, [])
@@ -60,8 +66,35 @@ def list_entities(layer: str | None = None, limit: int = 100) -> dict:
     return {"total": total, "returned": len(ents), "entities": ents}
 
 
+def get_vars(names: list[str]) -> dict:
+    """Đọc biến hệ thống (OSMODE, CLAYER, INSUNITS...) qua COM, không tạo bước UNDO."""
+    names = [n for n in names if isinstance(n, str) and n.strip()][:50]
+    be = get_backend()
+    if hasattr(be, "get_vars"):
+        try:
+            return be.get_vars(names)
+        except Exception:  # noqa: BLE001
+            pass
+    code = "(list " + " ".join(f'(getvar {lisp_io.lisp_str(n)})' for n in names) + ")"
+    r = be.run_lisp(code)
+    if not r["ok"]:
+        raise GateError("Không đọc được biến: " + r.get("error", ""))
+    return dict(zip([n.upper() for n in names], r["result"] or []))
+
+
 def pick_point(prompt: str = "Chọn điểm") -> dict:
     """Nhờ NGƯỜI DÙNG click một điểm trong AutoCAD (có bắt điểm/OSNAP) - chính xác hơn AI tự đoán."""
+    be = get_backend()
+    if hasattr(be, "get_point"):              # COM Utility.GetPoint: không tạo bước UNDO
+        try:
+            p = be.get_point(prompt)
+        except Exception:  # noqa: BLE001 - CAD không hỗ trợ GetPoint qua COM → dùng getpoint của LISP
+            p = "fallback"
+        if p != "fallback":
+            if not p:
+                detail = getattr(be, "last_point_error", "")
+                raise GateError("Người dùng không chọn điểm (Esc/Enter)." + (f" [{detail}]" if detail else ""))
+            return {"point": [round(float(v), 3) for v in p]}
     r = get_backend().run_lisp(f"(getpoint {lisp_io.lisp_str(chr(10) + '[AI] ' + prompt + ': ')})", timeout=300)
     if not r["ok"]:
         raise GateError("Người dùng huỷ hoặc lỗi: " + r.get("error", ""))
@@ -95,8 +128,8 @@ def ui_click(x: int, y: int, double: bool = False) -> dict:
     return get_backend().ui_click(int(x), int(y), bool(double))
 
 
-def ui_type(text: str, enter: bool = True) -> dict:
-    return get_backend().ui_type(text, bool(enter))
+def ui_type(text: str, enter: bool = True, escape_first: bool = False, to_command_line: bool = False) -> dict:
+    return get_backend().ui_type(text, bool(enter), bool(escape_first), bool(to_command_line))
 
 
 def prompt_user(text: str) -> None:
@@ -123,6 +156,9 @@ CLAUDE_TOOLS = [
     {"name": "acad_list_entities", "description": "Liệt kê đối tượng trong model space (handle, loại, layer, khung bao).",
      "input_schema": {"type": "object", "properties": {
          "layer": {"type": "string"}, "limit": {"type": "integer"}}, "additionalProperties": False}},
+    {"name": "acad_get_vars", "description": "Đọc biến hệ thống CAD (vd OSMODE, CLAYER, INSUNITS, DIMSCALE). Không làm bẩn lịch sử UNDO.",
+     "input_schema": {"type": "object", "properties": {"names": {"type": "array", "items": {"type": "string"}}},
+                      "required": ["names"], "additionalProperties": False}},
     {"name": "acad_pick_point",
      "description": "Nhờ người dùng click một điểm trong AutoCAD (có OSNAP). Dùng khi cần vị trí đặt hình thay vì tự đoán.",
      "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}},
@@ -140,8 +176,11 @@ if os.environ.get("AI_CAD_ALLOW_UI") == "1":
          "input_schema": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"},
                                                            "double": {"type": "boolean"}},
                           "required": ["x", "y"], "additionalProperties": False}},
-        {"name": "acad_ui_type", "description": "Gõ phím thật vào cửa sổ đang focus (hộp thoại). KHÔNG dùng để vẽ.",
-         "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "enter": {"type": "boolean"}},
+        {"name": "acad_ui_type", "description": ("Gõ phím thật vào CAD (tự đưa cửa sổ CAD lên trước). escape_first=true "
+                                                 "bấm Esc 2 lần trước để huỷ lệnh/khung chọn dở. KHÔNG dùng để vẽ."),
+         "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "enter": {"type": "boolean"},
+                                                           "escape_first": {"type": "boolean"},
+                                                           "to_command_line": {"type": "boolean"}},
                           "required": ["text"], "additionalProperties": False}},
     ]
 
@@ -156,7 +195,7 @@ def execute_for_claude(name: str, args: dict) -> tuple[list | str, bool]:
                 data = base64.standard_b64encode(f.read()).decode()
             return [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}], False
         fn = {"acad_status": status, "acad_run_lisp": run_lisp, "acad_list_entities": list_entities,
-              "acad_pick_point": pick_point, "acad_draw_plan": draw_plan, "acad_ui_click": ui_click,
+              "acad_pick_point": pick_point, "acad_draw_plan": draw_plan, "acad_get_vars": get_vars, "acad_ui_click": ui_click,
               "acad_ui_type": ui_type}.get(name)
         if fn is None:
             return f"Không có tool {name}", True

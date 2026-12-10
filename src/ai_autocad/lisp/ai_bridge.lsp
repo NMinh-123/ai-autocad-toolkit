@@ -21,15 +21,26 @@
   (setq f (vl-catch-all-apply 'open (list path mode "utf8")))
   (if (or (null f) (vl-catch-all-error-p f)) (open path mode) f))
 
-(defun ai:bridge-run (path fn / r f)
-  (setq r (vl-catch-all-apply fn nil))
+;; Ghi kết quả cho Python: "OK<TAB>giá trị" hoặc "ERR<TAB>thông báo", rồi đổi tên nguyên khối
+;; để Python không đọc phải file ghi dở.
+(defun ai:bridge-write (path ok s / f)
   (setq f (ai:bridge-open (strcat path ".tmp") "w"))
-  (if (vl-catch-all-error-p r)
-    (write-line (strcat "ERR\t" (vl-catch-all-error-message r)) f)
-    (write-line (strcat "OK\t" (vl-prin1-to-string r)) f))
+  (write-line (strcat (if ok "OK\t" "ERR\t") s) f)
   (close f)
-  ;; đổi tên nguyên khối để Python không đọc phải file ghi dở
-  (vl-file-rename (strcat path ".tmp") path)
+  (vl-file-rename (strcat path ".tmp") path))
+
+;; Chạy một job. KHÔNG bọc bằng vl-catch-all-apply: AutoCAD cấm gọi (command ...) bên trong nó
+;; ("bad order function: COMMAND"; ZWCAD thì cho phép). Lỗi được bắt bằng *error* cục bộ - nhờ phạm vi
+;; động, handler này chỉ sống trong lúc job chạy. ai:begin (ai_std.lsp) khi lỗi cũng ghi ERR qua ai:*bridge-path*.
+(defun ai:bridge-run (path fn / *error* r)
+  (setq ai:*bridge-path* path)
+  (setq *error* (lambda (m)
+                  (if ai:*bridge-path*
+                    (progn (ai:bridge-write ai:*bridge-path* nil m) (setq ai:*bridge-path* nil)))
+                  (princ)))
+  (setq r (apply fn nil))
+  (if ai:*bridge-path* (ai:bridge-write path T (vl-prin1-to-string r)))
+  (setq ai:*bridge-path* nil)
   (princ))
 
 (defun ai:bridge-entities (flt lim / ss i e o mn mx out bb)

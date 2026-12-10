@@ -13,7 +13,6 @@ CHƯA ĐƯỢC KIỂM THỬ TRÊN AUTOCAD THẬT (môi trường phát triển l
 from __future__ import annotations
 
 import os
-import tempfile
 import time
 import uuid
 
@@ -23,13 +22,40 @@ RPC_E_CALL_REJECTED = -2147418111
 RPC_E_SERVERCALL_RETRYLATER = -2147417846
 
 
+def versioned_progids(base: str = "AutoCAD.Application") -> list[str]:
+    """Các ProgID có số phiên bản trong registry (vd AutoCAD.Application.26), mới nhất trước.
+    AutoCAD 2027 chỉ đăng ký bản có số (đã gặp thực tế), nên không thể chỉ dựa vào "AutoCAD.Application"."""
+    import winreg
+    found = []
+    prefix = base.lower() + "."
+    try:
+        i = 0
+        while True:
+            name = winreg.EnumKey(winreg.HKEY_CLASSES_ROOT, i)
+            i += 1
+            if name.lower().startswith(prefix) and name[len(prefix):].isdigit():
+                found.append(name)
+    except OSError:
+        pass
+    return sorted(found, key=lambda n: int(n.rsplit(".", 1)[1]), reverse=True)
+
+
+def resolve_progid(preferred: str) -> list[str]:
+    """Thứ tự thử: ProgID được cấu hình, rồi (nếu là ProgID chung không số) các bản có số mới nhất."""
+    order = [preferred]
+    if preferred.count(".") == 1:
+        order += [v for v in versioned_progids(preferred) if v not in order]
+    return order
+
+
 class ComBackend:
     name = "com"
 
     def __init__(self):
-        # Thư mục này phải nằm trong TRUSTEDPATHS của AutoCAD (SECURELOAD), nên đặt cố định qua AI_CAD_JOBS
-        self.workdir = os.environ.get("AI_CAD_JOBS") or os.path.join(
-            os.environ.get("TEMP", tempfile.gettempdir()), "ai_cad", "jobs")
+        # Thư mục này phải nằm trong TRUSTEDPATHS của AutoCAD (SECURELOAD), nếu không AutoCAD hiện hộp
+        # "Security - Unsigned Executable File" và job bị chặn. Mặc định là ~/ai_cad/jobs - đúng thư mục
+        # `ai-autocad setup` tạo và hướng dẫn thêm vào Trusted Locations. Đổi bằng AI_CAD_JOBS.
+        self.workdir = os.path.abspath(os.path.expanduser(os.environ.get("AI_CAD_JOBS") or "~/ai_cad/jobs"))
         os.makedirs(self.workdir, exist_ok=True)
         self.allow_ui = os.environ.get("AI_CAD_ALLOW_UI") == "1"
         # ProgID COM: AutoCAD mặc định; phần mềm tương thích (ZWCAD, GstarCAD, BricsCAD...) đặt AI_CAD_PROGID
@@ -40,10 +66,22 @@ class ComBackend:
         import pythoncom
         import win32com.client
         pythoncom.CoInitialize()
+        last = None
+        for pid in resolve_progid(self.progid):
+            try:
+                obj = win32com.client.GetActiveObject(pid)
+                self.progid_used = pid
+                try:
+                    self._main_hwnd = obj.HWND
+                except Exception:  # noqa: BLE001
+                    pass
+                return obj
+            except Exception as e:  # noqa: BLE001
+                last = e
         try:
-            return win32com.client.GetActiveObject(self.progid)
+            raise last
         except Exception as e:  # noqa: BLE001
-            raise RuntimeError(f"Không tìm thấy {self.progid} đang chạy (cần AutoCAD bản đầy đủ, không phải LT; "
+            raise RuntimeError(f"Không tìm thấy {self.progid} (hay bản có số phiên bản) đang chạy (cần AutoCAD bản đầy đủ, không phải LT; "
                                "phần mềm tương thích thì đặt AI_CAD_PROGID, vd ZWCAD.Application)") from e
 
     def _retry(self, fn, tries=40, delay=0.25):
@@ -59,16 +97,66 @@ class ComBackend:
                     time.sleep(delay)
                     continue
                 raise
-        raise TimeoutError("AutoCAD bận quá lâu (đang trong một lệnh?). Nhấn Esc trong AutoCAD rồi thử lại.")
+        dialogs = self._blocking_dialogs()
+        if dialogs:
+            raise TimeoutError("CAD đang mở hộp thoại chặn tự động hoá: " + ", ".join(repr(d) for d in dialogs) +
+                               ". Hãy đóng hộp thoại đó trong CAD rồi thử lại.")
+        raise TimeoutError("AutoCAD bận quá lâu (đang trong một lệnh hoặc hộp thoại ẩn?). Nhấn Esc trong AutoCAD rồi thử lại.")
+
+    def _blocking_dialogs(self) -> list[str]:
+        """Tìm cửa sổ hiển thị khác cửa sổ chính thuộc tiến trình CAD (hộp thoại modal làm COM bị từ chối).
+        Đã gặp: AutoCAD 2027 mở hộp "Profile MFE" mỗi lần khởi động, không thấy trên màn hình remote."""
+        try:
+            import win32gui
+            import win32process
+            hwnd = getattr(self, "_main_hwnd", None)
+            if not hwnd:
+                # HWND không đọc được khi CAD đang bị hộp thoại chặn: tìm cửa sổ chính theo lớp MFC
+                mains = []
+
+                def find_main(h, _):
+                    if win32gui.IsWindowVisible(h) and win32gui.GetClassName(h).startswith("AfxMDIFrame"):
+                        mains.append(h)
+                    return True
+                win32gui.EnumWindows(find_main, None)
+                if not mains:
+                    return []
+                hwnd = mains[0]
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            found = []
+
+            def cb(h, _):
+                if h != hwnd and win32gui.IsWindowVisible(h) and win32process.GetWindowThreadProcessId(h)[1] == pid:
+                    title = win32gui.GetWindowText(h)
+                    l, t, r, b = win32gui.GetWindowRect(h)
+                    if title and (r - l) > 150 and (b - t) > 80:
+                        found.append(title)
+                return True
+            win32gui.EnumWindows(cb, None)
+            return found
+        except Exception:  # noqa: BLE001
+            return []
 
     def _doc(self):
-        return self._retry(lambda: self._acad().ActiveDocument)
+        acad = self._acad()
+        try:
+            n = self._retry(lambda: acad.Documents.Count, tries=8)
+        except Exception:  # noqa: BLE001
+            n = None
+        if n == 0:
+            raise RuntimeError("CAD chưa mở bản vẽ nào (AutoCAD đang ở trang Start). Hãy mở hoặc tạo một bản vẽ "
+                               "(New) rồi thử lại.")
+        try:
+            return self._retry(lambda: acad.ActiveDocument)
+        except TimeoutError as e:
+            raise RuntimeError("CAD đang bận hoặc chưa có bản vẽ hiện hành (trang Start / hộp thoại đang mở). "
+                               "Hãy mở một bản vẽ và đóng các hộp thoại rồi thử lại.") from e
 
     # ------------------------------------------------------------------ API
     def status(self) -> dict:
         acad = self._acad()
         doc = self._retry(lambda: acad.ActiveDocument)
-        return {"backend": self.name, "connected": True, "progid": self.progid,
+        return {"backend": self.name, "connected": True, "progid": getattr(self, "progid_used", self.progid),
                 "version": self._retry(lambda: acad.Version),
                 "document": self._retry(lambda: doc.FullName) or self._retry(lambda: doc.Name),
                 "modelspace_entities": self._retry(lambda: doc.ModelSpace.Count),
@@ -94,8 +182,79 @@ class ComBackend:
                         pass
                 return out
             time.sleep(0.15)
+        dialogs = self._blocking_dialogs()
+        if dialogs:
+            hint = ("thư mục job chưa nằm trong Trusted Locations (TRUSTEDPATHS): " + self.workdir
+                    if any("Security" in d for d in dialogs) else "hãy đóng hộp thoại rồi thử lại")
+            return {"ok": False, "error": f"Hết {timeout:.0f}s: CAD đang mở hộp thoại {dialogs} - {hint}."}
         return {"ok": False, "error": f"Hết {timeout:.0f}s chưa có kết quả (AutoCAD đang chờ người dùng nhập, "
                                       "hoặc ai_bridge.lsp chưa được nạp)."}
+
+    # ------------------------------------------------------------------ ĐỌC qua COM thuần
+    # Mỗi job LISP là một lần (load ...) trên dòng lệnh, CAD ghi thành MỘT BƯỚC UNDO, kể cả khi chỉ đọc.
+    # Nếu AI đọc bằng LISP sau khi vẽ, lệnh U của người dùng sẽ hoàn tác bước đọc rỗng thay vì phần vừa vẽ
+    # (đã đo trên ZWCAD 2026). Vì vậy mọi thao tác CHỈ ĐỌC đi qua mô hình đối tượng COM, không tạo bước UNDO.
+    _TYPE = {"AcDbLine": "LINE", "AcDbCircle": "CIRCLE", "AcDbArc": "ARC", "AcDbPolyline": "LWPOLYLINE",
+             "AcDb2dPolyline": "POLYLINE", "AcDb3dPolyline": "POLYLINE", "AcDbText": "TEXT", "AcDbMText": "MTEXT",
+             "AcDbBlockReference": "INSERT", "AcDbHatch": "HATCH", "AcDbPoint": "POINT", "AcDbSpline": "SPLINE",
+             "AcDbEllipse": "ELLIPSE", "AcDbSolid": "SOLID", "AcDbLeader": "LEADER", "AcDbMLeader": "MULTILEADER",
+             "AcDbRotatedDimension": "DIMENSION", "AcDbAlignedDimension": "DIMENSION", "AcDbRadialDimension": "DIMENSION",
+             "AcDbDiametricDimension": "DIMENSION", "AcDb2LineAngularDimension": "DIMENSION", "AcDbOrdinateDimension": "DIMENSION",
+             "AcDbXline": "XLINE", "AcDbRay": "RAY", "AcDbTable": "ACAD_TABLE", "AcDbWipeout": "WIPEOUT"}
+
+    def list_entities(self, layer: str | None = None, limit: int = 100) -> dict:
+        doc = self._doc()
+        ms = self._retry(lambda: doc.ModelSpace)
+        n = self._retry(lambda: ms.Count)
+        want = layer.upper() if layer else None
+        total, out = 0, []
+        for i in range(n):
+            e = self._retry(lambda: ms.Item(i))
+            lay = self._retry(lambda: e.Layer)
+            if want and lay.upper() != want:
+                continue
+            total += 1
+            if len(out) >= limit:
+                continue
+            obj = self._retry(lambda: e.ObjectName)
+            try:
+                mn, mx = self._retry(lambda: e.GetBoundingBox())
+                bbox = [[round(mn[0], 2), round(mn[1], 2)], [round(mx[0], 2), round(mx[1], 2)]]
+            except Exception:  # noqa: BLE001 - vài loại đối tượng không có khung bao
+                bbox = None
+            out.append({"handle": self._retry(lambda: e.Handle), "type": self._TYPE.get(obj, obj.replace("AcDb", "").upper()),
+                        "layer": lay, "bbox": bbox})
+        return {"total": total, "returned": len(out), "entities": out}
+
+    def get_vars(self, names: list[str]) -> dict:
+        doc = self._doc()
+        res = {}
+        for nme in names:
+            try:
+                v = self._retry(lambda: doc.GetVariable(nme))
+                res[nme.upper()] = list(v) if isinstance(v, tuple) else v
+            except Exception as e:  # noqa: BLE001
+                res[nme.upper()] = f"<không đọc được: {type(e).__name__}>"
+        return res
+
+    def get_point(self, prompt: str):
+        import pythoncom
+        doc = self._doc()
+        import pywintypes
+        # Tham số Point tuỳ chọn: AutoCAD 2027 từ chối VARIANT VT_EMPTY ("Invalid argument Point"), ZWCAD thì nhận.
+        # Truyền pythoncom.Missing (= bỏ trống); nếu CAD vẫn từ chối thì báo không hỗ trợ để quay về getpoint của LISP.
+        try:
+            p = doc.Utility.GetPoint(pythoncom.Missing, "\n[AI] " + prompt + ": ")   # chờ người dùng
+        except AttributeError as e:
+            raise NotImplementedError("CAD không có Utility.GetPoint") from e
+        except pywintypes.com_error as e:
+            scode = e.excepinfo[5] if e.excepinfo and len(e.excepinfo) > 5 else None
+            desc = str(e.excepinfo[2] if e.excepinfo else "")
+            if -2147352573 in (e.hresult, scode) or "Invalid argument" in desc:   # không hỗ trợ / sai kiểu tham số
+                raise NotImplementedError(f"Utility.GetPoint không dùng được: {desc or e}") from e
+            self.last_point_error = f"{e.hresult} {e.excepinfo[2] if e.excepinfo else e.strerror}"
+            return None                                       # người dùng Esc / huỷ (hoặc lỗi, xem last_point_error)
+        return [float(v) for v in p]
 
     def prompt(self, text: str) -> None:
         doc = self._doc()
@@ -116,6 +275,50 @@ class ComBackend:
         return path
 
     # ------------------------------------------------------------------ điều khiển chuột/phím (tùy chọn)
+    def _focus_cad(self) -> int:
+        """Đưa cửa sổ CAD lên trước rồi KIỂM TRA lại. Windows chặn tiến trình nền (vd MCP server) tự đổi
+        cửa sổ trước (foreground lock): SetForegroundWindow thất bại im lặng và phím sẽ rơi vào cửa sổ khác.
+        Dùng AttachThreadInput (không gửi phím nào - mẹo nhấn Alt sẽ bật phím tắt ribbon của CAD).
+        Nếu vẫn không được thì báo lỗi thay vì gõ/click vào cửa sổ lạ."""
+        import win32api
+        import win32con
+        import win32gui
+        import win32process
+        hwnd = self._retry(lambda: self._acad().HWND)
+
+        def is_cad():
+            fg = win32gui.GetForegroundWindow()
+            return bool(fg) and win32gui.GetAncestor(fg, win32con.GA_ROOT) == hwnd
+
+        if is_cad():
+            return hwnd
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        for _ in range(3):
+            fg = win32gui.GetForegroundWindow()
+            cur = win32api.GetCurrentThreadId()
+            fg_thread = win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
+            attached = False
+            try:
+                if fg_thread and fg_thread != cur:
+                    win32process.AttachThreadInput(cur, fg_thread, True)
+                    attached = True
+                win32gui.BringWindowToTop(hwnd)
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                if attached:
+                    try:
+                        win32process.AttachThreadInput(cur, fg_thread, False)
+                    except Exception:  # noqa: BLE001
+                        pass
+            time.sleep(0.3)
+            if is_cad():
+                return hwnd
+        raise RuntimeError("Không đưa được cửa sổ CAD lên trước - không gõ/click để tránh thao tác nhầm cửa sổ khác. "
+                           "Hãy bấm vào cửa sổ CAD rồi thử lại.")
+
     def _ui_guard(self):
         if not self.allow_ui:
             raise PermissionError("Điều khiển chuột/phím đang tắt. Đặt AI_CAD_ALLOW_UI=1 để bật.")
@@ -129,13 +332,47 @@ class ComBackend:
         left, top, right, bottom = self._ui_guard()
         if not (0 <= x < right - left and 0 <= y < bottom - top):
             raise ValueError("Toạ độ nằm ngoài cửa sổ AutoCAD")
+        self._focus_cad()
         pyautogui.click(left + x, top + y, clicks=2 if double else 1)
         return {"clicked": [x, y], "double": double}
 
-    def ui_type(self, text: str, enter: bool = True) -> dict:
+    def _command_line_rect(self):
+        """Dòng lệnh NỔI của AutoCAD 2026+/2027 là cửa sổ WPF riêng (lớp HwndWrapper) - chỉ đưa khung chính lên
+        trước thì phím KHÔNG vào được (đã đo). Trả về toạ độ màn hình của ô dòng lệnh nếu tìm thấy."""
+        import win32gui
+        import win32process
+        hwnd = self._retry(lambda: self._acad().HWND)
+        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        found = []
+
+        def cb(h, _):
+            if (win32gui.IsWindowVisible(h) and win32process.GetWindowThreadProcessId(h)[1] == pid
+                    and win32gui.GetClassName(h).startswith("HwndWrapper")):
+                left, top, right, bottom = win32gui.GetWindowRect(h)
+                if right - left > 300 and 15 < bottom - top < 120:
+                    found.append((left, top, right, bottom))
+            return True
+        win32gui.EnumWindows(cb, None)
+        return max(found, key=lambda r: r[2] - r[0]) if found else None
+
+    def ui_type(self, text: str, enter: bool = True, escape_first: bool = False,
+                to_command_line: bool = False) -> dict:
+        """Gõ phím thật vào CAD. Tự đưa cửa sổ CAD lên trước; escape_first bấm Esc 2 lần để huỷ lệnh/khung
+        chọn đang dở (click vào vùng vẽ trống sẽ mở khung chọn và nuốt mất phím gõ sau đó)."""
         import pyautogui
         self._ui_guard()
+        self._focus_cad()
+        clicked_cmdline = False
+        if to_command_line:
+            r = self._command_line_rect()
+            if r:
+                pyautogui.click((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)
+                time.sleep(0.3)
+                clicked_cmdline = True
+        if escape_first:
+            pyautogui.press("esc")
+            pyautogui.press("esc")
         pyautogui.write(text, interval=0.02)
         if enter:
             pyautogui.press("enter")
-        return {"typed": len(text), "enter": enter}
+        return {"typed": len(text), "enter": enter, "escape_first": escape_first, "command_line": clicked_cmdline}

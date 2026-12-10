@@ -20,6 +20,8 @@ import time
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+FAKE_PROGID = "AiCad.FakeAutoCAD.Application"
+os.environ["AI_CAD_PROGID"] = FAKE_PROGID          # kit (và MCP con) trỏ tới bản giả, không đụng AutoCAD thật
 ROOT = os.path.dirname(os.path.dirname(HERE))
 RESULTS = []
 
@@ -38,7 +40,7 @@ def start_fake(extra_env=None):
     pythoncom.CoInitialize()
     for _ in range(100):
         try:
-            win32com.client.GetActiveObject("AutoCAD.Application")
+            win32com.client.GetActiveObject(FAKE_PROGID)
             return p
         except Exception:  # noqa: BLE001
             time.sleep(0.2)
@@ -92,7 +94,7 @@ def part_b():
     import win32com.client
     reset_backend()
     ok = all(live_tools.run_lisp(f"(* {i} 2)").get("result") == i * 2 for i in range(1, 6))
-    acad = win32com.client.GetActiveObject("AutoCAD.Application")
+    acad = win32com.client.GetActiveObject(FAKE_PROGID)
     rej = get_backend()._retry(lambda: acad.FakeRejectedCount)
     check("B: 5 lệnh liên tiếp khi AutoCAD bận vẫn đúng kết quả", ok)
     check("B: thực sự bị từ chối và đã thử lại", rej > 0 and getattr(get_backend(), "retries", 0) > 0,
@@ -140,7 +142,7 @@ def run_part_d():
     ]
     client, calls = stub_client(script)
     agent = A.Agent(client=client, notify=A._acad_notify)
-    acad = win32com.client.GetActiveObject("AutoCAD.Application")
+    acad = win32com.client.GetActiveObject(FAKE_PROGID)
     before = get_backend()._retry(lambda: acad.FakeEntityCount)
     threading.Thread(target=A.serve, args=(agent, 0.2), daemon=True).start()
     # người dùng gõ lệnh AI trong AutoCAD (chuỗi trả lời getstring lấy từ AI_CAD_FAKE_STRINGS)

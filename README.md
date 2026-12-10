@@ -4,7 +4,7 @@
 
 <img src="docs/images/nha_pho_5x12.png" alt="Bản vẽ mặt bằng nhà phố 5x12m do kit sinh ra" width="320" align="right">
 
-> Trạng thái: **0.1.1, thử nghiệm.** Đã kiểm thử: Linux (45/45, AutoCAD giả lập); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + ZWCAD 2026 thật qua COM (19/19, gồm cả 16 tool MCP)**. **Chưa kiểm thử với AutoCAD (Autodesk) thật.** Hãy thử trên bản sao bản vẽ trước.
+> Trạng thái: **0.1.2, thử nghiệm.** Đã kiểm thử: Linux (49/49, AutoCAD giả lập); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (37/37, gồm 17 tool MCP: 48/48)**; **Windows 11 + ZWCAD 2026 thật (37/37)**. Hãy thử trên bản sao bản vẽ trước.
 
 ---
 
@@ -95,15 +95,15 @@ ai-autocad draw --prompt "Nhà phố 5x12m: khách, bếp, 2 ngủ, WC" --out ou
 
 ---
 
-## MCP server: 16 tool
+## MCP server: 17 tool
 
 | Nhóm | Tool |
 |---|---|
 | Sinh bản vẽ (DSL) | `get_spec_schema`, `validate_spec`, `build_drawing`, `preview_drawing`, `inspect_dxf` |
 | LISP do AI viết | `get_lisp_std`, `lint_lisp`, `harden_lisp` |
 | Tiêu chuẩn CAD | `check_cad_standard`, `make_fix_lisp` |
-| **Điều khiển AutoCAD đang mở** | `acad_status`, `acad_run_lisp`, `acad_list_entities`, `acad_pick_point`, `acad_screenshot`, `acad_draw_plan` |
-| Chuột/phím thật (cho hộp thoại; chỉ khi `AI_CAD_ALLOW_UI=1`) | `acad_ui_click`, `acad_ui_type` |
+| **Điều khiển AutoCAD đang mở** | `acad_status`, `acad_run_lisp`, `acad_get_vars`, `acad_list_entities`, `acad_pick_point`, `acad_screenshot`, `acad_draw_plan` |
+| Chuột/phím thật (cho hộp thoại; chỉ khi `AI_CAD_ALLOW_UI=1`) | `acad_ui_click`, `acad_ui_type` (`escape_first`, `to_command_line` cho dòng lệnh nổi của AutoCAD 2026+) |
 
 **An toàn:**
 - Mọi LISP đều qua `lint_lisp` trước khi chạy: chặn hàm Common Lisp, hàm bịa, xoá/đổi tên file, shell, registry, COM, VBA, NETLOAD.
@@ -115,11 +115,11 @@ ai-autocad draw --prompt "Nhà phố 5x12m: khách, bếp, 2 ngủ, WC" --out ou
 | Biến | Ý nghĩa | Mặc định |
 |---|---|---|
 | `AI_CAD_BACKEND` | `com` (AutoCAD thật) / `fake` (giả lập) | `com` trên Windows, `fake` nơi khác |
-| `AI_CAD_JOBS` | Thư mục job LISP (phải nằm trong Trusted Locations) | `%TEMP%\ai_cad\jobs` |
+| `AI_CAD_JOBS` | Thư mục job LISP (phải nằm trong Trusted Locations; SECURELOAD chặn nạp từ `%TEMP%`) | `~/ai_cad/jobs` (thư mục `ai-autocad setup` tạo) |
 | `AI_CAD_OUT` | Thư mục đầu ra của MCP server | `~/ai_cad_out` |
 | `AI_CAD_STANDARD` | File tiêu chuẩn CAD JSON của công ty | tiêu chuẩn mẫu đi kèm |
 | `AI_CAD_ALLOW_UI` | `1` để cho AI dùng chuột/phím thật | tắt |
-| `AI_CAD_PROGID` | ProgID COM của phần mềm CAD. Đã thử `ZWCAD.Application`; GstarCAD, BricsCAD... chưa thử | `AutoCAD.Application` |
+| `AI_CAD_PROGID` | ProgID COM của phần mềm CAD. Đã thử `ZWCAD.Application`; GstarCAD, BricsCAD... chưa thử | `AutoCAD.Application` (tự dò bản có số, vd `AutoCAD.Application.26` của AutoCAD 2027) |
 | `AI_CAD_LISP_DIR` | Thư mục chứa `ai_std.lsp`/`ai_bridge.lsp` (job tự nạp vào bản vẽ chưa có) | `~/ai_cad` |
 | `AI_CAD_MODEL` | Model Claude cho agent | `claude-opus-5-5` |
 | `ANTHROPIC_API_KEY` | Khoá API cho `ai-autocad-agent` và `draw --prompt` | |

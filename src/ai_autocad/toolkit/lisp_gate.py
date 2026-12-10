@@ -296,6 +296,13 @@ def lint(src: str, extra_functions: list[str] | None = None) -> dict:
                 if name == "undo":
                     uses_undo = True
                 break  # chỉ xét chuỗi đầu = tên lệnh
+        if h in ("apply", "vl-catch-all-apply", "mapcar") and len(nd.children) > 1:
+            fn = nd.children[1]
+            target = fn.children[1].value if (fn.kind == "list" and fn.quoted and len(fn.children) == 2
+                                               and fn.children[1].kind == "sym") else None
+            if target in ("command", "vl-cmdf"):
+                errors.append(f"dòng {nd.line}: ({h} '{target} ...) - AutoCAD không cho gọi {target} gián tiếp "
+                              "(lỗi bad order function); gọi trực tiếp, dùng command-s, hoặc hàm vla-*")
         if h == "setvar":
             uses_setvar = True
         if h in ("vla-startundomark", "ai:begin"):

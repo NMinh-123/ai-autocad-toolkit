@@ -112,7 +112,8 @@ class FakeBackend:
     def ui_click(self, x, y, double=False):
         raise PermissionError("Backend giả lập không có chuột/phím thật")
 
-    ui_type = ui_click
+    def ui_type(self, *args, **kwargs):
+        raise PermissionError("Backend giả lập không có chuột/phím thật")
 
     # ================================================================== interpreter
     def _lookup(self, name):
@@ -179,6 +180,19 @@ class FakeBackend:
             for b in f.body:
                 val = self._eval(b)
             return val
+        except Exception as e:  # noqa: BLE001
+            # AutoLISP: khi lỗi (không nằm trong vl-catch-all-apply), gọi *error* gần nhất theo phạm vi động
+            # MỘT lần, lúc các frame vẫn còn trên stack, rồi huỷ việc tính toán.
+            if not getattr(e, "_lisp_handled", False) and getattr(self, "_catch_depth", 0) == 0:
+                e._lisp_handled = True
+                h = self._lookup("*error*")
+                if isinstance(h, _Fn) or (isinstance(h, tuple) and h and h[0] == "fn"):
+                    msg = str(e) if isinstance(e, LispError) else f"{type(e).__name__}: {e}"
+                    try:
+                        self._apply(h, [msg])
+                    except Exception:  # noqa: BLE001
+                        pass
+            raise
         finally:
             self.stack.pop()
 
@@ -357,10 +371,13 @@ class FakeBackend:
         def mapcar(f, *lists): return [self._apply(f, list(x)) for x in zip(*lists)]
         def apply_(f, lst): return self._apply(f, list(lst))
         def catch_all(f, args=None):
+            self._catch_depth = getattr(self, "_catch_depth", 0) + 1     # lỗi bên trong không gọi *error*
             try:
                 return self._apply(f, list(args or []))
             except Exception as e:  # noqa: BLE001 - như vl-catch-all-apply: bắt mọi lỗi
                 return ("__error__", str(e) if isinstance(e, LispError) else f"{type(e).__name__}: {e}")
+            finally:
+                self._catch_depth -= 1
         self._b = b = {
             "+": add, "-": sub, "*": mul, "/": div, "1+": lambda x: x + 1, "1-": lambda x: x - 1,
             "=": cmp(lambda a, c: a == c), "/=": cmp(lambda a, c: a != c), "<": cmp(lambda a, c: a < c),
@@ -532,6 +549,8 @@ class FakeBackend:
             "vlax-ename->vla-object": lambda e: e, "vlax-vla-object->ename": lambda o: o,
             "vla-getboundingbox": getbbox, "vlax-safearray->list": lambda v: v,
             "vlax-get-acad-object": lambda: "ACAD", "vla-get-activedocument": lambda a: "DOC",
+            "vla-get-linetypes": lambda d: "LTYPES", "vla-load": lambda coll, name, fname: None,
+            "apply": lambda f, lst: self._apply(f, list(lst or [])),
             "vla-startundomark": lambda d: setattr(self, "undo_groups", self.undo_groups + 1) or None,
             "vla-endundomark": lambda d: None, "getstring": getstring, "load": load,
             "cadddr": lambda l: l[3], "cdddr": lambda l: l[3:] or None, "cddr": lambda l: l[2:] or None,

@@ -46,7 +46,8 @@ server = _Server(
         "Trước khi đưa cho người dùng BẮT BUỘC gọi lint_lisp, sửa hết errors; sau đó gọi harden_lisp. "
         "Ưu tiên gọi hàm ai:* của thư viện chuẩn (get_lisp_std) thay vì tự tạo layer/màu.\n"
         "D) ĐIỀU KHIỂN AutoCAD ĐANG MỞ (acad_*): acad_status trước; vẽ bằng acad_run_lisp (hàm ai:*) hoặc "
-        "acad_draw_plan; cần vị trí thì acad_pick_point (người dùng click) thay vì đoán; vẽ xong acad_screenshot để "
+        "acad_draw_plan; chỉ ĐỌC thì dùng acad_get_vars / acad_list_entities (không tạo bước UNDO, khác acad_run_lisp); "
+        "cần vị trí thì acad_pick_point (người dùng click) thay vì đoán; vẽ xong acad_screenshot để "
         "tự soát. Điều khiển chuột (acad_ui_*) chỉ cho hộp thoại không có API, không dùng để vẽ.\n"
         "C) KIỂM TRA bản vẽ từ bất kỳ nguồn nào (KetcauSoft, người vẽ, AI): check_cad_standard; "
         "nếu có layer lạ thì make_fix_lisp để sinh LISP chuyển về chuẩn. inspect_dxf để xem tổng quan.\n"
@@ -282,6 +283,13 @@ def acad_list_entities(layer: str | None = None, limit: int = 100) -> dict:
 
 
 @server.tool()
+def acad_get_vars(names: list[str]) -> dict:
+    """Đọc biến hệ thống CAD (vd ["OSMODE","CLAYER","INSUNITS"]) qua COM. Dùng tool này thay cho
+    acad_run_lisp khi chỉ cần ĐỌC: mỗi lần acad_run_lisp là một bước UNDO trong CAD."""
+    return _live(live_tools.get_vars, names)
+
+
+@server.tool()
 def acad_pick_point(prompt: str = "Chọn điểm") -> dict:
     """Nhờ người dùng click một điểm trong AutoCAD (có OSNAP). Dùng khi cần vị trí đặt hình."""
     return _live(live_tools.pick_point, prompt)
@@ -307,9 +315,11 @@ if os.environ.get("AI_CAD_ALLOW_UI") == "1":
         return _live(live_tools.ui_click, x, y, double)
 
     @server.tool()
-    def acad_ui_type(text: str, enter: bool = True) -> dict:
-        """Gõ phím thật vào cửa sổ đang focus (hộp thoại). KHÔNG dùng để vẽ."""
-        return _live(live_tools.ui_type, text, enter)
+    def acad_ui_type(text: str, enter: bool = True, escape_first: bool = False, to_command_line: bool = False) -> dict:
+        """Gõ phím thật vào CAD (tự đưa cửa sổ CAD lên trước). escape_first=true bấm Esc 2 lần trước để huỷ
+        lệnh hoặc khung chọn đang dở. to_command_line=true click vào ô dòng lệnh nổi trước khi gõ (AutoCAD 2026+).
+        Mặc định gõ vào cửa sổ đang focus (hộp thoại). KHÔNG dùng để vẽ - vẽ bằng acad_run_lisp."""
+        return _live(live_tools.ui_type, text, enter, escape_first, to_command_line)
 
 
 def main():

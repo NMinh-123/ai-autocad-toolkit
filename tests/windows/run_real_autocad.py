@@ -55,17 +55,98 @@ def wait_quiescent(acad, timeout=120):
     return False
 
 
+# Hộp thoại AutoCAD 2027 tự mở khi khởi động, là modal nên chặn MỌI lời gọi COM (đã gặp thực tế).
+# Bộ kiểm thử đóng chúng bằng WM_CLOSE (= nút Close, không lưu/chia sẻ gì).
+STARTUP_DIALOGS = ("Profile MFE", "Drawing Recovery")   # Drawing Recovery: sau khi CAD bị tắt đột ngột
+
+
+def cad_exe_path(progid: str) -> str | None:
+    import glob
+    if "zwcad" in progid.lower():
+        c = sorted(glob.glob(r"C:\Program Files\ZWSOFT\ZWCAD *\ZWCAD.exe"))
+    else:
+        c = sorted(glob.glob(r"C:\Program Files\Autodesk\AutoCAD *\acad.exe"))
+    return c[-1] if c else None
+
+
+def dismiss_startup_dialogs(acad, timeout: float = 150.0) -> list[str]:
+    """Đóng các hộp thoại khởi động đã biết cho tới khi COM mức tài liệu trả lời được."""
+    import win32con
+    import win32gui
+    import win32process
+    closed = []
+    try:
+        pid = win32process.GetWindowThreadProcessId(acad.HWND)[1]
+    except Exception:  # noqa: BLE001
+        return closed
+    t0 = time.time()
+    stable = 0
+    while time.time() - t0 < timeout:
+        def cb(h, _):
+            if win32gui.IsWindowVisible(h) and win32process.GetWindowThreadProcessId(h)[1] == pid:
+                title = win32gui.GetWindowText(h)
+                if title in STARTUP_DIALOGS:
+                    win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+                    closed.append(title)
+            return True
+        win32gui.EnumWindows(cb, None)
+        try:
+            acad.Documents.Count
+            acad.Visible = True
+            stable += 1
+        except Exception:  # noqa: BLE001
+            stable = 0
+        if stable >= 15:          # hộp thoại có thể hiện muộn: đòi 15 giây trả lời liên tục
+            return closed
+        time.sleep(1)
+    return closed
+
+
 def setup_autocad():
     import pythoncom
     import win32com.client
     pythoncom.CoInitialize()
-    try:
-        acad = win32com.client.GetActiveObject(PROGID)
-        log("đã gắn vào AutoCAD đang chạy")
-    except Exception:  # noqa: BLE001
-        log("khởi động AutoCAD (có thể mất 1-3 phút)...")
-        acad = win32com.client.Dispatch(PROGID)
+    from ai_autocad.bridge.com_backend import resolve_progid
+    acad = None
+    for pid in resolve_progid(PROGID):
+        try:
+            acad = win32com.client.GetActiveObject(pid)
+            log(f"đã gắn vào CAD đang chạy ({pid})")
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    if acad is None:
+        exe = cad_exe_path(PROGID)
+        if exe:   # mở như người dùng: Dispatch() khởi động AutoCAD 2027 bị "Server execution failed"
+            import subprocess
+            log(f"mở {exe} (có thể mất 1-3 phút)...")
+            subprocess.Popen([exe])
+            t0 = time.time()
+            while acad is None and time.time() - t0 < 300:
+                for pid in resolve_progid(PROGID):
+                    try:
+                        acad = win32com.client.GetActiveObject(pid)
+                        log(f"CAD vào ROT sau {time.time() - t0:.0f}s ({pid})")
+                        break
+                    except Exception:  # noqa: BLE001
+                        continue
+                if acad is None:
+                    time.sleep(3)
+        else:
+            for pid in resolve_progid(PROGID):
+                try:
+                    log(f"khởi động {pid} qua COM...")
+                    acad = win32com.client.Dispatch(pid)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    log(f"  {pid}: {e}")
+    closed = dismiss_startup_dialogs(acad)
+    log(f"đã đóng hộp thoại khởi động: {closed or 'không có'}")
+    if acad is None:
+        raise RuntimeError("CAD chưa vào ROT (ZWCAD bản dùng thử chờ bấm 'Trial' ở hộp chào mỗi lần mở; "
+                           "AutoCAD có thể đang có hộp thoại khởi động) - mở CAD trước rồi chạy lại")
     acad.Visible = True
+    close_startup_dialogs(acad)
     wait_quiescent(acad)
     from ai_autocad.bridge.com_backend import ComBackend
     be = ComBackend()
@@ -97,6 +178,39 @@ def setup_autocad():
     time.sleep(3)
     wait_quiescent(acad)
     return acad
+
+
+def close_startup_dialogs(acad, wait=25):
+    """AutoCAD 2027 mở hộp "Profile MFE" (modal) mỗi lần khởi động, làm COM bị từ chối. Đóng nó bằng WM_CLOSE
+    (tương đương bấm Close, không gửi thông tin)."""
+    import win32con
+    import win32gui
+    import win32process
+    try:
+        hwnd = acad.HWND
+    except Exception:  # noqa: BLE001
+        return
+    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+    t0 = time.time()
+    while time.time() - t0 < wait:
+        found = []
+
+        def cb(h, _):
+            if win32gui.IsWindowVisible(h) and win32process.GetWindowThreadProcessId(h)[1] == pid \
+                    and win32gui.GetWindowText(h) in ("Profile MFE",):
+                found.append(h)
+            return True
+        win32gui.EnumWindows(cb, None)
+        for h in found:
+            log(f"đóng hộp thoại khởi động {win32gui.GetWindowText(h)!r}")
+            win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+        try:
+            acad.Documents.Count
+            if not found:
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(1)
 
 
 def reset_backend():
@@ -173,11 +287,7 @@ def part_b():
     t = threading.Thread(target=run)
     t.start()
     time.sleep(4)
-    hwnd = get_backend()._retry(lambda: get_backend()._acad().HWND)
-    try:
-        win32gui.SetForegroundWindow(hwnd)
-    except Exception:  # noqa: BLE001
-        pass
+    get_backend()._focus_cad()          # đưa CAD lên trước có kiểm chứng (SetForegroundWindow trơn thất bại khi chạy nền)
     time.sleep(0.5)
     pyautogui.write("6000,1500", interval=0.05)
     pyautogui.press("enter")
@@ -227,10 +337,12 @@ def part_d():
     threading.Thread(target=A.serve, args=(agent, 0.2), daemon=True).start()
     be = get_backend()
     doc = be._doc()
-    # người dùng gõ lệnh AI và câu yêu cầu (có dấu cách) rồi Enter, ngay trong AutoCAD
-    be._retry(lambda: doc.SendCommand("AI\n"))
-    time.sleep(1.5)
-    be._retry(lambda: doc.SendCommand("Ve cot 300x300 tai 9000,1000\n"))
+    # người dùng gõ lệnh AI rồi gõ câu yêu cầu bằng bàn phím. AutoCAD từ chối COM SendCommand trong lúc đang chờ
+    # getstring (ZWCAD thì nhận), nên phần câu trả lời phải gõ phím thật như người dùng.
+    # Gửi lệnh AI và câu trả lời trong MỘT lần SendCommand: CAD đọc phần còn lại của hàng đợi cho getstring.
+    # (AutoCAD từ chối lời gọi COM thứ hai trong lúc chờ getstring; gõ phím thật thì có nguy cơ rơi vào dòng lệnh,
+    #  nơi dấu cách = Enter và sẽ chạy loạt "lệnh" lạ.)
+    be._retry(lambda: doc.SendCommand("AI\nVe cot 300x300 tai 9000,1000\n"))
     t0 = time.time()
     while len(calls) < len(script) and time.time() - t0 < 90:
         time.sleep(0.3)
@@ -248,13 +360,14 @@ def part_e():
     reset_backend()
     tmp = os.path.join(os.environ["TEMP"], "ai_cad_real_e")
     os.makedirs(tmp, exist_ok=True)
-    dam = os.path.join(tmp, "dam.dxf")
+    stamp = time.strftime("%H%M%S")
+    dam = os.path.join(tmp, f"dam_{stamp}.dxf")   # tên mới mỗi lần: AutoCAD khoá file đang mở từ lượt trước
     subprocess.run([sys.executable, os.path.join(ROOT, "src", "ai_autocad", "examples", "make_ketcau_like_dxf.py"), dam],
                    check=True, capture_output=True)
-    fix, _ = build_fix_lisp(check_dxf(dam, scale=25), os.path.join(KIT_LISP, "dam_fix.lsp"))
+    fix, _ = build_fix_lisp(check_dxf(dam, scale=25), os.path.join(KIT_LISP, f"dam_fix_{stamp}.lsp"))
     # mở bản vẽ dầm trong AutoCAD, chạy AIFIXLAYER, xuất lại DXF và soát
     p = dam.replace("\\", "/")
-    out = os.path.join(tmp, "dam_after.dxf").replace("\\", "/")
+    out = os.path.join(tmp, f"dam_after_{stamp}.dxf").replace("\\", "/")
     from ai_autocad.bridge import get_backend
     be = get_backend()
     acad = be._acad()

@@ -125,8 +125,8 @@ Backend giả lập có một trình thông dịch AutoLISP thu nhỏ, ghi kết
 |---|---|
 | Linux, AutoCAD giả lập (`tests/test_kit.py`) | 45/45 |
 | Windows 11 (VM), AutoCAD COM giả lập (`tests/windows/run_windows_tests.py`) | 19/19, trong đó 16 tool MCP qua COM: 45/45 |
-| **Windows 11 (VM) + ZWCAD 2026 thật** (`run_real_autocad.py`, `AI_CAD_PROGID=ZWCAD.Application`) | **19/19**, trong đó 16 tool MCP trên ZWCAD thật: 44/44 |
-| AutoCAD (Autodesk) thật | **chưa kiểm thử** (bản dùng thử bắt buộc có tài khoản Autodesk) |
+| **Windows 11 (VM) + ZWCAD 2026 thật** (`AI_CAD_PROGID=ZWCAD.Application`) | **37/37**: bộ chính 19/19 (17 tool MCP: 48/48), bộ nâng cao 18/18 |
+| **Windows 11 (VM) + AutoCAD 2027 thật** (bản Education; `run_real_autocad.py` + `run_real_advanced.py`) | **37/37**: bộ chính 19/19 (17 tool MCP trên AutoCAD thật: 48/48), bộ nâng cao 18/18 |
 
 **Đã chạy được với ZWCAD thật:**
 - Kết nối COM; nạp `ai_std.lsp` + `ai_bridge.lsp` thật.
@@ -144,6 +144,31 @@ Backend giả lập có một trình thông dịch AutoLISP thu nhỏ, ghi kết
 5. Lỗi "AutoCAD bận" có thể bị bọc trong `DISP_E_EXCEPTION`. `ComBackend` giờ thử lại cả trường hợp này.
 
 **Lưu ý khi tự động hoá bằng phím (`acad_ui_type`, pyautogui):** khi bật Dynamic Input (`DYNMODE` khác 0), toạ độ gõ tự động có thể bị hiểu khác. Đặt `DYNMODE 0` trong lúc gõ. Người dùng tự click hoặc tự gõ thì không bị ảnh hưởng.
+
+**Kiểm chứng thêm trên AutoCAD 2027 (bộ nâng cao `run_real_advanced.py`):**
+- Mỗi lệnh đã gia cố là **một nhóm UNDO**: gõ `U` một lần là hoàn tác cả lệnh.
+- Lệnh lỗi giữa chừng: `*error*` vẫn khôi phục `OSMODE`/`ORTHOMODE`; `*error*` toàn cục không bị đè (phạm vi động).
+- Đối chứng: LISP chưa gia cố gặp lỗi thì `OSMODE` kẹt ở 0.
+- AI chỉ đọc (COM) xen giữa lúc vẽ thì `U` vẫn hoàn tác đúng phần vẽ.
+- Hiệu năng: khoảng 33 ms mỗi `acad_run_lisp`; vẽ 2000 đối tượng trong 0,2 s; liệt kê 2000 đối tượng qua COM 3–4 s.
+- Phím thật (`acad_ui_type`) tới đúng dòng lệnh AutoCAD; click ra ngoài cửa sổ bị từ chối.
+
+**Lỗi thật chỉ lộ ra trên AutoCAD 2027 (ZWCAD không gặp), đã sửa:**
+1. AutoCAD báo `bad order function: COMMAND` khi `command` được gọi gián tiếp (`(vl-catch-all-apply 'command ...)`, hoặc job bọc trong `vl-catch-all-apply`). Đã sửa:
+   - `ai:bridge-run` không bọc job nữa mà bắt lỗi bằng `*error*` cục bộ;
+   - `ai:layer` nạp linetype bằng `vla-load`;
+   - `lint_lisp` chặn kiểu gọi này.
+2. AutoCAD 2027 **chỉ đăng ký** `AutoCAD.Application.26`, không có `AutoCAD.Application`. Kit tự dò ProgID có số phiên bản mới nhất.
+3. `Utility.GetPoint` từ chối tham số `VT_EMPTY` ("Invalid argument Point"). Kit truyền `pythoncom.Missing`, và quay về `getpoint` của LISP nếu cần.
+4. Các thao tác chỉ đọc qua job LISP chen bước UNDO rỗng (đo trên ZWCAD, áp dụng cho cả hai). Kit chuyển sang đọc bằng COM; thêm tool `acad_get_vars`.
+5. Tiến trình nền không tự đưa được cửa sổ CAD lên trước, nên phím có thể rơi vào cửa sổ khác. Kit đưa cửa sổ lên bằng `AttachThreadInput` và **kiểm tra lại**; nếu không được thì báo lỗi, không gõ.
+
+**Lưu ý vận hành với AutoCAD 2027:**
+- Lúc khởi động có thể hiện các hộp thoại modal **"DWG Association"**, **"Profile MFE"** (hỏi ngành/vai trò), **"Drawing Recovery"**. Trong lúc chúng mở, AutoCAD **từ chối mọi lời gọi COM** ("Call was rejected by callee"); hộp "Profile MFE" có thể không thấy trên màn hình remote. Kit báo tên hộp thoại đang chặn để người dùng đóng.
+- Đồng hồ máy lệch nhiều giờ thì AutoCAD báo "Clock Error" khi kích hoạt giấy phép.
+- Trong lúc AutoCAD chờ người dùng nhập (`getstring`/`getpoint`), nó từ chối `SendCommand` thứ hai; câu trả lời phải do người dùng gõ, hoặc gửi kèm ngay trong cùng một `SendCommand`.
+- Gõ phím để **vẽ** (vd lệnh LINE) không tin cậy: AutoCAD nuốt phím trong lúc lệnh đang khởi động. Đây là lý do kit vẽ bằng LISP/COM và chỉ dùng phím/chuột cho hộp thoại.
+- Khởi động AutoCAD 2027 qua COM `Dispatch()` báo "Server execution failed" vì khởi động quá lâu; nên mở `acad.exe` trước rồi để kit gắn vào.
 
 **Bài thử đầu tiên nên chạy trên máy có AutoCAD thật:** `python tests\windows\run_real_autocad.py`
 

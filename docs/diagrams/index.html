@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sơ đồ ai-autocad-toolkit</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1c2330; --muted: #5b6577; --line: #d9dee7;
+    --accent: #c8102e; --accent-soft: #fde8eb; --chip: #eef1f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1319; --panel: #171c24; --text: #e6e9ef; --muted: #9aa4b5; --line: #2a313d;
+      --accent: #ff5c70; --accent-soft: #3a1820; --chip: #222934;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1319; --panel: #171c24; --text: #e6e9ef; --muted: #9aa4b5; --line: #2a313d;
+    --accent: #ff5c70; --accent-soft: #3a1820; --chip: #222934;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", sans-serif; }
+  header { padding: 28px 20px 8px; max-width: 1280px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: -.01em; }
+  .sub { color: var(--muted); margin: 0; }
+  nav { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
+  nav .in { max-width: 1280px; margin: 0 auto; padding: 10px 20px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .tab { border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 7px 14px;
+         border-radius: 999px; cursor: pointer; font: inherit; }
+  .tab[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .spacer { flex: 1; }
+  .tool { border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 6px 10px;
+          border-radius: 8px; cursor: pointer; font: inherit; font-size: 14px; }
+  .tool:hover, .tab:hover { border-color: var(--accent); }
+  main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 48px; }
+  section[hidden] { display: none; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+  .card h2 { margin: 0 0 4px; font-size: 19px; }
+  .card p.lead { margin: 0 0 14px; color: var(--muted); }
+  .stage { overflow: auto; border: 1px dashed var(--line); border-radius: 10px; padding: 12px; background: var(--bg);
+           max-height: 78vh; }
+  .stage .mermaid { transform-origin: top left; transition: transform .15s ease; width: max-content; min-width: 100%; }
+  .stage .mermaid svg { max-width: none !important; height: auto; }
+  .lanes { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 14px; font-size: 14px; }
+  .lanes span { display: inline-flex; align-items: center; gap: 6px; }
+  .lanes i { width: 16px; height: 16px; border-radius: 4px; border: 2px solid; display: inline-block; }
+  .arch { max-height: none; overflow: visible; padding: 16px; }
+  .layer { display: grid; grid-template-columns: 150px 1fr; gap: 12px; align-items: stretch; }
+  .layer.two { grid-template-columns: 150px 1fr 70px 1fr; }
+  .ln { font-weight: 600; color: var(--muted); font-size: 14px; padding-top: 10px; }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .col { border: 1px dashed var(--line); border-radius: 12px; padding: 10px; background: var(--panel); }
+  .ct { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
+  .mid { display: flex; align-items: center; justify-content: center; text-align: center; font-size: 12px; color: var(--muted); }
+  .box { border: 2px solid; border-radius: 10px; padding: 9px 11px; font-size: 14px; color: #1c2330; }
+  .box b { display: block; }
+  .box em { font-style: normal; font-size: 12px; opacity: .75; }
+  .box span { display: block; font-size: 13px; line-height: 1.45; margin-top: 3px; opacity: .85; }
+  .box code { background: rgba(0,0,0,.06); color: inherit; overflow-wrap: anywhere; }
+  .box { min-width: 0; overflow-wrap: anywhere; }
+  .entry { background: #e8f1ff; border-color: #3d6fd6; }
+  .core  { background: #efeaff; border-color: #7b5bd5; }
+  .gate  { background: #fde8eb; border-color: #c8102e; }
+  .data  { background: #e9f7ef; border-color: #2e9e5b; }
+  .cad   { background: #fff1e6; border-color: #e07a2e; }
+  .ext   { background: #f2f2f2; border-color: #8a8a8a; border-style: dashed; }
+  .conn { display: flex; justify-content: center; gap: 28px; flex-wrap: wrap; margin: 4px 0 4px 162px;
+          font-size: 12.5px; color: var(--muted); }
+  .conn span::before { content: "▼ "; color: var(--accent); }
+  @media (max-width: 900px) {
+    .layer, .layer.two { grid-template-columns: 1fr; }
+    .mid { padding: 2px 0; }
+    .conn { margin-left: 0; }
+  }
+  .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 16px; }
+  .legend div { background: var(--chip); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+  .legend b { display: block; margin-bottom: 2px; }
+  .notes { margin-top: 16px; font-size: 14px; color: var(--muted); }
+  .notes li { margin: 4px 0; }
+  code { background: var(--chip); padding: 1px 5px; border-radius: 5px; font-size: 13px; }
+  .err { color: var(--accent); white-space: pre-wrap; }
+  footer { max-width: 1280px; margin: 0 auto; padding: 0 20px 32px; color: var(--muted); font-size: 13px; }
+  @media (max-width: 640px) { header { padding-top: 18px; } h1 { font-size: 20px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sơ đồ ai-autocad-toolkit</h1>
+  <p class="sub">MCP + LLM + LISP · AI điều khiển AutoCAD / ZWCAD qua COM, mọi LISP đi qua cổng kiểm tra</p>
+</header>
+
+<nav>
+  <div class="in" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-target="activity">Sơ đồ hoạt động</button>
+    <button class="tab" role="tab" aria-selected="false" data-target="architecture">Sơ đồ kiến trúc</button>
+    <span class="spacer"></span>
+    <button class="tool" data-zoom="-1" title="Thu nhỏ">−</button>
+    <button class="tool" data-zoom="0" title="Vừa khung">Vừa khung</button>
+    <button class="tool" data-zoom="1" title="Phóng to">+</button>
+    <button class="tool" id="download" title="Tải sơ đồ đang xem dạng SVG">Tải SVG</button>
+    <button class="tool" id="theme" title="Đổi sáng / tối">Sáng / Tối</button>
+  </div>
+</nav>
+
+<main>
+  <!-- ======================================================= SƠ ĐỒ HOẠT ĐỘNG -->
+  <section id="activity" role="tabpanel">
+    <div class="card">
+      <h2>Sơ đồ hoạt động: kỹ sư gõ lệnh <code>AI</code> trong AutoCAD</h2>
+      <p class="lead">Một yêu cầu đi qua 5 tác nhân (màu của nút): kỹ sư → AutoCAD (ai_bridge.lsp) → agent → Claude → cổng kiểm tra &amp; COM.
+        Vòng lặp lặp lại tới khi Claude không gọi tool nữa (tối đa 25 bước).</p>
+      <div class="stage"><div class="mermaid" id="m-activity"></div><script type="text/x-mermaid" data-for="m-activity">
+flowchart TD
+  classDef start fill:#1c2330,stroke:#1c2330,color:#fff
+  classDef eng fill:#e8f1ff,stroke:#3d6fd6,color:#1c2330
+  classDef cad fill:#fff1e6,stroke:#e07a2e,color:#1c2330
+  classDef agent fill:#e9f7ef,stroke:#2e9e5b,color:#1c2330
+  classDef ai fill:#efeaff,stroke:#7b5bd5,color:#1c2330
+  classDef gate fill:#fde8eb,stroke:#c8102e,color:#1c2330
+  classDef dec fill:#fffbe6,stroke:#c9a227,color:#1c2330
+
+  S((Bắt đầu)):::start --> A1["👷 Gõ lệnh <b>AI</b> trong AutoCAD<br/>và nhập yêu cầu tiếng Việt"]:::eng
+  A1 --> B1["🟧 <b>c:AI</b> ghi req_*.txt vào inbox<br/>rồi trả về ngay → AutoCAD rảnh"]:::cad
+  B1 --> C1["🐍 Agent đọc inbox"]:::agent
+  C1 --> D1["🧠 Claude lập kế hoạch<br/>và chọn tool"]:::ai
+  D1 --> D2{"Loại tool?"}:::dec
+
+  D2 -- "đọc bản vẽ" --> G1["🛡️ Đọc qua COM thuần<br/>status · list_entities · get_vars<br/><i>không tạo bước UNDO</i>"]:::gate
+  D2 -- "cần vị trí" --> G2["🛡️ Utility.GetPoint"]:::gate --> U1["👷 Kỹ sư click điểm<br/>(có OSNAP)"]:::eng
+  D2 -- "tự soát" --> G6["🛡️ Chụp cửa sổ CAD<br/>gửi ảnh cho Claude"]:::gate
+  D2 -- "vẽ / sửa" --> G3{"lint_lisp<br/>có lỗi?"}:::dec
+
+  G3 -- "có" --> G7["🛡️ Trả lỗi cho Claude<br/>để tự sửa"]:::gate
+  G3 -- "không" --> G4{"Rủi ro?"}:::dec
+  G4 -- "có" --> U2{"👷 Đồng ý?"}:::dec
+  U2 -- "không" --> G7
+  U2 -- "có" --> G5
+  G4 -- "không" --> G5["🛡️ Ghi job.lsp vào thư mục tin cậy<br/>SendCommand · thử lại khi CAD bận"]:::gate
+  G5 --> B3["🟧 ai:bridge-run chạy job<br/>trong vl-catch-all-apply"]:::cad
+  B3 --> B4["🟧 Vẽ bằng ai:* (ai_std.lsp)<br/>một nhóm UNDO · *error* cục bộ"]:::cad
+  B4 --> B5["🟧 Ghi OK / ERR ra file kết quả"]:::cad
+
+  G1 --> C3
+  U1 --> C3
+  G6 --> C3
+  G7 --> C3
+  B5 --> C3["🐍 Agent trả tool_result cho Claude"]:::agent
+  C3 --> D3{"Còn việc?"}:::dec
+  D3 -- "còn" --> D1
+  D3 -- "xong" --> C9["🐍 Utility.Prompt:<br/>in câu trả lời lên dòng lệnh"]:::agent
+  C9 --> Z1["👷 Đọc trả lời · sai thì gõ <b>U</b> một lần"]:::eng --> E((Kết thúc)):::start
+</script></div>
+      <div class="lanes">
+        <span><i style="background:#e8f1ff;border-color:#3d6fd6"></i>👷 Kỹ sư</span>
+        <span><i style="background:#fff1e6;border-color:#e07a2e"></i>🟧 AutoCAD + ai_bridge.lsp / ai_std.lsp</span>
+        <span><i style="background:#e9f7ef;border-color:#2e9e5b"></i>🐍 agent_service.py</span>
+        <span><i style="background:#efeaff;border-color:#7b5bd5"></i>🧠 Claude</span>
+        <span><i style="background:#fde8eb;border-color:#c8102e"></i>🛡️ Cổng kiểm tra + COM (live_tools / ComBackend)</span>
+        <span><i style="background:#fffbe6;border-color:#c9a227"></i>Điểm rẽ nhánh</span>
+      </div>
+      <div class="legend">
+        <div><b>Không deadlock</b>Lệnh <code>AI</code> chỉ ghi file vào inbox rồi trả về; agent điều khiển AutoCAD khi nó đã rảnh.</div>
+        <div><b>Cổng kiểm tra bắt buộc</b><code>lint_lisp</code> chặn hàm Common Lisp, hàm bịa, xoá/đổi tên file, shell, registry, COM, VBA, kể cả <code>(apply 'vl-file-delete …)</code>.</div>
+        <div><b>Hỏi trước khi làm điều rủi ro</b>"Rủi ro" = ERASE, PURGE, entdel, QSAVE, SAVEAS… chỉ chạy với <code>confirm_risky</code> sau khi kỹ sư đồng ý. Còn việc: tối đa 25 bước mỗi yêu cầu.</div>
+        <div><b>UNDO sạch</b>Mỗi lần vẽ là một nhóm UNDO; đọc bằng COM thuần nên <code>U</code> luôn hoàn tác đúng phần AI vừa vẽ.</div>
+      </div>
+      <ul class="notes">
+        <li>Đường MCP (Claude Desktop / Claude Code) dùng cùng các tool <code>acad_*</code> và cùng cổng kiểm tra; khác ở chỗ client gọi tool thay vì agent nhúng.</li>
+        <li>Chuột/phím thật (<code>acad_ui_click</code>, <code>acad_ui_type</code>) chỉ có khi <code>AI_CAD_ALLOW_UI=1</code>, chỉ cho hộp thoại không có API, và chỉ gõ khi xác nhận được cửa sổ CAD đang ở trên cùng.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ======================================================= SƠ ĐỒ KIẾN TRÚC -->
+  <section id="architecture" role="tabpanel" hidden>
+    <div class="card">
+      <h2>Sơ đồ kiến trúc</h2>
+      <p class="lead">Ba lối vào (lệnh AI trong AutoCAD, client MCP, dòng lệnh) dùng chung một lõi: <code>bridge/</code> điều khiển CAD,
+        <code>toolkit/</code> chứa cổng kiểm tra, tiêu chuẩn CAD và bộ sinh bản vẽ.</p>
+      <div class="stage arch" id="arch-stage">
+        <div class="layer">
+          <div class="ln">① Lối vào</div>
+          <div class="row">
+            <div class="box entry"><b>Claude Desktop / Claude Code</b><span>client MCP, dùng model của client</span></div>
+            <div class="box entry"><b>Lệnh <code>AI</code> / <code>AIRESET</code></b><span>gõ trong AutoCAD (ai_bridge.lsp)</span></div>
+            <div class="box entry"><b>Terminal</b><span>kỹ sư hoặc CI</span></div>
+          </div>
+        </div>
+        <div class="conn"><span>MCP stdio</span><span>file inbox (%TEMP%/ai_cad/inbox)</span><span>lệnh dòng lệnh</span></div>
+
+        <div class="layer">
+          <div class="ln">② Lệnh của gói <code>ai_autocad</code></div>
+          <div class="row">
+            <div class="box entry"><b>ai-autocad-mcp</b><span>mcp_server.py · 19 tool<br/>(17 + 2 chuột/phím khi <code>AI_CAD_ALLOW_UI=1</code>)</span></div>
+            <div class="box entry"><b>ai-autocad-agent</b><span>agent_service.py · vòng tool-use ≤ 25 bước<br/>→ <b>Claude API</b> (HTTPS, claude-opus-5-5)</span></div>
+            <div class="box entry"><b>ai-autocad</b><span>cli.py · setup · mcp-config · draw · lint · check · example</span></div>
+          </div>
+        </div>
+        <div class="conn"><span>MCP &amp; agent → <code>live_tools</code></span><span>MCP &amp; CLI → <code>toolkit</code> (lint · check · draw)</span></div>
+
+        <div class="layer two">
+          <div class="ln">③ Lõi</div>
+          <div class="col">
+            <div class="ct">bridge/ · điều khiển CAD</div>
+            <div class="row">
+              <div class="box core"><b>live_tools.py</b><span>status · run_lisp · list_entities · get_vars · pick_point · screenshot · draw_plan · ui_click · ui_type</span></div>
+              <div class="box core"><b>com_backend.py</b> <em>Windows</em><span>pywin32 COM · dò ProgID có số · thử lại khi bận · nêu tên hộp thoại chặn · focus an toàn</span></div>
+              <div class="box core"><b>fake_backend.py</b><span>AutoLISP thu nhỏ → DXF, chạy trên Linux/macOS để kiểm thử</span></div>
+              <div class="box core"><b>lisp_io.py</b><span>bọc job · tự nạp ai_bridge/ai_std · đọc OK / ERR</span></div>
+            </div>
+          </div>
+          <div class="mid">mọi LISP<br/>→<br/>qua cổng</div>
+          <div class="col">
+            <div class="ct">toolkit/ · kiểm soát &amp; sinh bản vẽ</div>
+            <div class="row">
+              <div class="box gate"><b>lisp_gate.py</b><span>lint: cú pháp, Common Lisp, hàm bịa, bị chặn, rủi ro · harden: UNDO + *error*</span></div>
+              <div class="box gate"><b>cad_standard.py</b><span>soát DXF · sinh ai_std.lsp · sinh LISP sửa layer</span></div>
+              <div class="box core"><b>DSL mặt bằng</b><span>spec_schema · validator · dxf_writer · lisp_writer · preview</span></div>
+              <div class="box core"><b>llm_planner.py</b><span>mô tả → DrawingSpec (Claude API)</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="conn"><span>toolkit đọc tiêu chuẩn</span><span>đọc: COM thuần (không tạo bước UNDO) · ghi: job LISP</span></div>
+
+        <div class="layer two">
+          <div class="ln">④ Dữ liệu &amp; CAD</div>
+          <div class="col">
+            <div class="ct">Dữ liệu đóng gói</div>
+            <div class="row">
+              <div class="box data"><b>standards/cad_standard.json</b><span>layer · màu · linetype · cỡ chữ · alias · kiểu chữ AI-VN (arial.ttf)</span></div>
+              <div class="box data"><b>lisp/ai_bridge.lsp</b><span>lệnh AI · ai:bridge-run</span></div>
+              <div class="box data"><b>examples/</b><span>spec mẫu · LISP tốt/xấu · DXF dầm</span></div>
+            </div>
+          </div>
+          <div class="mid">ai-autocad<br/>setup<br/>→</div>
+          <div class="col">
+            <div class="ct">Phần mềm CAD (Windows) · COM: SendCommand · GetVariable · ModelSpace · GetPoint · HWND</div>
+            <div class="row">
+              <div class="box cad"><b>AutoCAD 2021+ / 2027</b><span>AutoCAD.Application(.NN)</span></div>
+              <div class="box cad"><b>ZWCAD 2026</b><span><code>AI_CAD_PROGID=ZWCAD.Application</code></span></div>
+              <div class="box cad"><b>ai_std.lsp + ai_bridge.lsp</b><span>Startup Suite · TRUSTEDPATHS ~/ai_cad, ~/ai_cad/jobs</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="conn"><span>CAD lưu bản vẽ</span><span><code>cad_standard</code> soát + AIFIXLAYER</span></div>
+
+        <div class="layer">
+          <div class="ln">⑤ Bên ngoài</div>
+          <div class="row">
+            <div class="box ext"><b>KetcauSoft</b><span>RCCd · RCB · RCS · CTK: tính toán &amp; triển khai</span></div>
+            <div class="box ext"><b>Bản vẽ DXF / DWG</b><span>từ KetcauSoft, người vẽ hoặc AI</span></div>
+            <div class="box ext"><b>Claude API</b><span>agent nhúng &amp; draw --prompt</span></div>
+          </div>
+        </div>
+      </div></div>
+      <div class="legend">
+        <div><b>Lối vào</b>Lệnh <code>AI</code> trong AutoCAD (agent nhúng), Claude Desktop/Code (MCP), hoặc terminal (<code>ai-autocad</code>).</div>
+        <div><b>Lõi điều khiển</b><code>live_tools</code> chọn backend: COM thật trên Windows, giả lập ở nơi khác. Đọc bằng COM thuần, ghi bằng job LISP.</div>
+        <div><b>Kiểm soát</b><code>lisp_gate</code> và <code>cad_standard</code> dùng chung một file tiêu chuẩn JSON làm nguồn duy nhất.</div>
+        <div><b>Kết hợp KetcauSoft</b>KetcauSoft vẫn tính toán và triển khai; kit soát tiêu chuẩn và sửa layer cho bản vẽ đầu ra.</div>
+      </div>
+      <ul class="notes">
+        <li>Đã kiểm thử: Linux (AutoCAD giả lập), Windows 11 + AutoCAD COM giả lập, Windows 11 + ZWCAD 2026 thật; AutoCAD 2027 thật đã kết nối COM được sau khi đóng hộp thoại "Profile MFE".</li>
+        <li>AutoCAD LT không có COM nên không điều khiển trực tiếp được.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>ai-autocad-toolkit · sơ đồ vẽ bằng Mermaid · github.com/NMinh-123/ai-autocad-toolkit</footer>
+
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs";
+
+  const root = document.documentElement;
+  const isDark = () => root.dataset.theme ? root.dataset.theme === "dark"
+                                          : matchMedia("(prefers-color-scheme: dark)").matches;
+  // mã nguồn nằm trong <script type="text/x-mermaid"> để trình duyệt không "ăn" mất <br/>, <b>, <i>
+  const sources = {};
+  document.querySelectorAll('script[type="text/x-mermaid"]').forEach(sc => { sources[sc.dataset.for] = sc.textContent; });
+
+  async function render() {
+    const dark = isDark();
+    mermaid.initialize({
+      startOnLoad: false, securityLevel: "loose", theme: dark ? "dark" : "default",
+      flowchart: { htmlLabels: true, curve: "basis", nodeSpacing: 22, rankSpacing: 34, padding: 10, useMaxWidth: false },
+      themeVariables: { fontFamily: '"Segoe UI", system-ui, sans-serif', fontSize: "16px" },
+    });
+    for (const [id, src] of Object.entries(sources)) {
+      const el = document.getElementById(id);
+      // màu nền nút sáng nên giữ chữ tối; với nền tối đổi viền nhóm cho dễ nhìn
+      let code = src;
+      if (dark) code = code.replace(/color:#1c2330/g, "color:#111");
+      try {
+        const { svg } = await mermaid.render(id + "-svg", code);
+        el.innerHTML = svg;
+      } catch (e) {
+        el.innerHTML = `<div class="err">Không dựng được sơ đồ: ${e.message || e}</div>`;
+      }
+    }
+    applyZoom();
+  }
+
+  // ---- tab
+  let current = "activity";
+  document.querySelectorAll(".tab").forEach(btn => btn.addEventListener("click", () => {
+    current = btn.dataset.target;
+    document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", b === btn));
+    document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== current);
+    try { localStorage.setItem("aicad-tab", current); } catch {}
+    applyZoom();
+  }));
+  try {
+    const saved = localStorage.getItem("aicad-tab");
+    if (saved) document.querySelector(`.tab[data-target="${saved}"]`)?.click();
+  } catch {}
+
+  // ---- zoom (0 = vừa khung)
+  const zoom = { activity: 0 };
+  function syncTools() {
+    const mer = current === "activity";
+    document.querySelectorAll("[data-zoom], #download").forEach(b => b.hidden = !mer);
+  }
+  function applyZoom() {
+    syncTools();
+    const sec = document.getElementById(current);
+    const box = sec.querySelector(".mermaid"); const svg = box && box.querySelector("svg"); const stage = sec.querySelector(".stage");
+    if (!svg) return;
+    const w = svg.viewBox.baseVal?.width || svg.getBBox().width;
+    // vừa khung theo chiều ngang, nhưng không nhỏ hơn 70% để chữ vẫn đọc được (rộng hơn thì cuộn ngang)
+    const fit = Math.max(0.7, Math.min(1, (stage.clientWidth - 24) / w));
+    const z = zoom[current] === 0 ? fit : fit * Math.pow(1.25, zoom[current]);
+    svg.style.width = (w * z) + "px";
+    svg.style.height = "auto";
+  }
+  document.querySelectorAll("[data-zoom]").forEach(b => b.addEventListener("click", () => {
+    const d = +b.dataset.zoom;
+    zoom[current] = d === 0 ? 0 : zoom[current] + d;
+    applyZoom();
+  }));
+  addEventListener("resize", applyZoom);
+
+  // ---- tải SVG
+  document.getElementById("download").addEventListener("click", () => {
+    const svg = document.querySelector(`#${current} .mermaid svg`);
+    if (!svg) return;
+    const clone = svg.cloneNode(true); clone.style.width = ""; clone.removeAttribute("style");
+    const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = current === "activity" ? "so-do-hoat-dong.svg" : "so-do-kien-truc.svg";
+    a.click(); URL.revokeObjectURL(a.href);
+  });
+
+  // ---- sáng / tối
+  document.getElementById("theme").addEventListener("click", () => {
+    root.dataset.theme = isDark() ? "light" : "dark";
+    try { localStorage.setItem("aicad-theme", root.dataset.theme); } catch {}
+    render();
+  });
+  try { const t = localStorage.getItem("aicad-theme"); if (t) root.dataset.theme = t; } catch {}
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (!root.dataset.theme) render(); });
+
+  render();
+</script>
+</body>
+</html>

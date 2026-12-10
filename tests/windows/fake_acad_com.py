@@ -1,4 +1,8 @@
-"""AutoCAD giả lập chạy TRÊN WINDOWS, đăng ký COM với ProgID "AutoCAD.Application".
+"""AutoCAD giả lập chạy TRÊN WINDOWS, đăng ký COM với ProgID RIÊNG "AiCad.FakeAutoCAD.Application".
+
+KHÔNG dùng ProgID "AutoCAD.Application": khoá trong HKCU sẽ đè lên đăng ký của AutoCAD thật (đã gặp:
+sau khi cài AutoCAD 2027, mọi kết nối COM vẫn trỏ vào bản giả). Kit trỏ tới bản giả bằng
+AI_CAD_PROGID=AiCad.FakeAutoCAD.Application (run_windows_tests.py tự đặt).
 
 Dùng để kiểm thử ComBackend (pywin32), ai_bridge.lsp, ai_std.lsp, MCP server và agent trên Windows
 khi không có AutoCAD thật. Mô phỏng các phần COM mà kit dùng:
@@ -38,7 +42,7 @@ from win32com.server.exception import COMException  # noqa: E402
 from ai_autocad.bridge.fake_backend import FakeBackend  # noqa: E402
 
 CLSID = "{6B1F7E5A-3C2D-4E8F-9A1B-AC0DCAD20260}"
-PROGID = "AutoCAD.Application"
+PROGID = "AiCad.FakeAutoCAD.Application"
 RPC_E_CALL_REJECTED = -2147418111
 DISP_E_MEMBERNOTFOUND = -2147352573
 DISP_E_BADPARAMCOUNT = -2147352562
@@ -47,7 +51,13 @@ ui_queue: "queue.Queue[tuple]" = queue.Queue()
 
 
 def register_progid():
-    """ProgID → CLSID trong HKCU (không cần quyền admin) để GetActiveObject tìm được."""
+    """ProgID → CLSID trong HKCU (không cần quyền admin) để GetActiveObject tìm được.
+    Đồng thời xoá khoá "AutoCAD.Application" mà các phiên bản cũ của file này từng ghi vào HKCU."""
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\AutoCAD.Application\CLSID")
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\AutoCAD.Application")
+    except OSError:
+        pass
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROGID}\CLSID") as k:
         winreg.SetValue(k, "", winreg.REG_SZ, CLSID)
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\CLSID\{CLSID}") as k:
