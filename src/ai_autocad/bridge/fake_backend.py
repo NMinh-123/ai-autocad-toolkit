@@ -416,6 +416,10 @@ class FakeBackend:
             "ai:pline": lambda pts, closed, lay: self._add("LWPOLYLINE", lay, pts=pts, closed=bool(closed)),
             "ai:circle": lambda c, r, lay: self._add("CIRCLE", lay, center=c, radius=r),
             "ai:text": lambda p, s, h, sc, lay: self._add("TEXT", lay, insert=p, text=s, height=h * sc),
+            "ai:text-j": lambda p, s, h, sc, lay, j: self._entmake(
+                {0: "TEXT", 8: self._ai_layer(lay), 10: p, 11: p, 40: h * sc, 1: s,
+                 72: {"C": 1, "R": 2, "M": 4, "TL": 0, "TC": 1, "TR": 2, "ML": 0, "MC": 1, "MR": 2, "BL": 0, "BC": 1, "BR": 2}.get(j.upper(), 0),
+                 73: {"TL": 3, "TC": 3, "TR": 3, "ML": 2, "MC": 2, "MR": 2, "BL": 1, "BC": 1, "BR": 1}.get(j.upper(), 0)}),
             "ai:ss->list": lambda ss: ss or None,
             # cầu nối
             "ai:bridge-entities": self._bridge_entities,
@@ -621,7 +625,15 @@ class FakeBackend:
             if 7 in d:
                 a["style"] = d[7]
             e = self.msp.add_text(str(d[1]), height=float(d.get(40, 2.5)), dxfattribs=a)
-            e.set_placement(p2(d[10]))
+            h72, v73 = int(d.get(72, 0)), int(d.get(73, 0))
+            if (h72, v73) != (0, 0):
+                from ezdxf.enums import TextEntityAlignment
+                names = {(1, 0): "CENTER", (2, 0): "RIGHT", (4, 0): "MIDDLE", (0, 3): "TOP_LEFT", (1, 3): "TOP_CENTER",
+                         (2, 3): "TOP_RIGHT", (0, 2): "MIDDLE_LEFT", (1, 2): "MIDDLE_CENTER", (2, 2): "MIDDLE_RIGHT",
+                         (0, 1): "BOTTOM_LEFT", (1, 1): "BOTTOM_CENTER", (2, 1): "BOTTOM_RIGHT"}
+                e.set_placement(p2(d.get(11, d[10])), align=TextEntityAlignment[names.get((h72, v73), "LEFT")])
+            else:
+                e.set_placement(p2(d[10]))
         elif t == "LWPOLYLINE":
             e = self.msp.add_lwpolyline([p2(p) for p in d["pts"]], close=bool(int(d.get(70, 0)) & 1), dxfattribs=a)
         else:

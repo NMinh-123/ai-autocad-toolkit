@@ -44,6 +44,8 @@ def test_lisp_gate():
     check("lint: chặn gọi lén (apply 'vl-file-delete ...)", any("vl-file-delete" in e for e in sneaky["errors"]))
     check("lint: (list (\"A\" 1)) bị báo bad function", not lint('(setq x (list ("A" 1)))')["ok"])
     check("lint: '((\"A\" 1)) là dữ liệu hợp lệ", lint("(setq x '((\"A\" 1) (\"B\" 2)))")["ok"])
+    check("lint: ai:text-j là hàm hợp lệ của ai_std", lint('(ai:begin) (ai:text-j (list 0 0) "A" 3.5 100 "S-ANNO-TEXT" "MC") (ai:end)')["warnings"] == []
+          or all("ai:text-j" not in w for w in lint('(ai:text-j (list 0 0) "A" 3.5 100 "S-ANNO-TEXT" "MC")')["warnings"]))
     check("lint: (vl-catch-all-apply 'command ...) bị chặn (AutoCAD: bad order function)",
           not lint("(vl-catch-all-apply 'command (list \"_.LINE\"))")["ok"])
     plain = read(os.path.join(EX, "lisp", "ai_plain.lsp"))
@@ -118,6 +120,11 @@ def test_fake_backend_real_lisp(tmp):
     check("ai:bridge-entities thật: 2 đối tượng, khung bao đúng",
           ents[0] == 2 and ents[1][0][3] == [[0.0, 0.0, 0.0], [220.0, 220.0, 0.0]], str(ents))
     check("ai:layer tạo layer chuẩn", "S-COLS" in fb.doc.layers and "S-REBR" in fb.doc.layers)
+    r = fb.run_lisp('(ai:text-j (list 1000 2000) "A" 3.5 100 "S-ANNO-TEXT" "MC")')
+    t = [e for e in fb.msp if e.dxftype() == "TEXT" and e.dxf.text == "A"]
+    check("ai:text-j \"MC\" (ai_std thật): căn giữa ngang/dọc, điểm căn đúng tại p",
+          r["ok"] and t and t[-1].dxf.halign == 1 and t[-1].dxf.valign == 2
+          and tuple(t[-1].dxf.align_point)[:2] == (1000.0, 2000.0), f"{r} {[(e.dxf.halign, e.dxf.valign) for e in t]}")
 
     # chạy THẬT LISP sửa layer (make_fix_lisp) trên bản vẽ dầm kiểu cũ, rồi soát lại
     import ezdxf

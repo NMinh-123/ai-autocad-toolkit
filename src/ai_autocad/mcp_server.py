@@ -172,7 +172,9 @@ def get_lisp_std() -> dict:
             "(ai:line p1 p2 layer)": "Vẽ LINE.",
             "(ai:pline pts closed layer)": "Vẽ LWPOLYLINE; pts là list điểm 2D, closed T/nil.",
             "(ai:circle center r layer)": "Vẽ CIRCLE.",
-            "(ai:text p s h_paper scale layer)": "TEXT; h_paper là chiều cao khi in (mm), scale vd 25 cho 1/25.",
+            "(ai:text p s h_paper scale layer)": "TEXT căn trái theo chân chữ; h_paper là chiều cao khi in (mm), scale vd 25 cho 1/25.",
+            "(ai:text-j p s h_paper scale layer just)": ("TEXT có căn lề: just = \"MC\" (tâm chữ tại p, dùng cho chữ trong "
+                                                        "vòng tròn trục), \"C\", \"R\", \"TL\", \"BC\"..."),
             "(ai:dim p1 p2 pdim layer)": "Kích thước DIMLINEAR trên layer chuẩn.",
             "(ai:ss->list ss)": "Selection set → list ename.",
             "(ai:msg s)": "In thông báo.",

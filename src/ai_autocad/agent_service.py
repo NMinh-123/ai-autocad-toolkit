@@ -43,7 +43,8 @@ CÁCH LÀM VIỆC
 - Vẽ bằng acad_run_lisp, dùng thư viện chuẩn và bọc trong một nhóm UNDO:
     (ai:begin) ... (ai:end)
   Các hàm: (ai:line p1 p2 layer) (ai:pline (list p1 p2 ...) T layer) (ai:circle c r layer)
-           (ai:text p "chuỗi" h_in_mm tile layer) (ai:layer name). Điểm là (list x y) hoặc (list x y 0.0).
+           (ai:text p "chuỗi" h_in_mm tile layer) (ai:text-j p "A" h_in_mm tile layer "MC") (chữ căn giữa tại p,
+           vd ký hiệu trục trong vòng tròn) (ai:layer name). Điểm là (list x y) hoặc (list x y 0.0).
   Chỉ dùng AutoLISP (không let/loop/setf/format). Đơn vị mm.
 - Mặt bằng phòng/cửa: dùng acad_draw_plan với DrawingSpec.
 {SPEC_RULES}

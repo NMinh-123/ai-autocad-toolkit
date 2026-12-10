@@ -160,7 +160,7 @@ vla-get-insertionpoint vla-put-lineweight vla-put-linetype vla-get-utility vla-g
 """.split())
 
 # Các hàm/biến của thư viện chuẩn công ty (lisp/ai_std.lsp) - AI được khuyến khích dùng.
-AI_STD_FUNCS = {"ai:begin", "ai:end", "ai:layer", "ai:line", "ai:pline", "ai:text", "ai:circle",
+AI_STD_FUNCS = {"ai:begin", "ai:end", "ai:layer", "ai:line", "ai:pline", "ai:text", "ai:text-j", "ai:circle",
                 "ai:dim", "ai:ss->list", "ai:msg", "ai:std-layer"}
 
 COMMON_LISP_ONLY = {

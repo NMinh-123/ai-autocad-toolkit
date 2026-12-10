@@ -251,6 +251,19 @@ def part_a():
     res = r.get("result") or [None, None, None]
     check("A: chữ tiếng Việt lưu đúng + kiểu chữ TrueType AI-VN (arial.ttf)",
           res[0] == vn and res[1] == "AI-VN" and str(res[2]).lower() == "arial.ttf", ascii(res))
+    # chữ căn giữa (ký hiệu trục): tâm khung bao chữ phải trùng điểm đặt
+    r = live_tools.run_lisp('(ai:begin) (ai:circle (list 20000 20000) 400 "S-GRID") '
+                            '(ai:text-j (list 20000 20000) "A" 3.5 100 "S-ANNO-TEXT" "MC") (ai:end) '
+                            '(setq e (entget (entlast))) (list (cdr (assoc 72 e)) (cdr (assoc 73 e)) (cdr (assoc 11 e)))')
+    ents = live_tools.list_entities(layer="S-ANNO-TEXT", limit=50)
+    bb = next((x["bbox"] for x in ents["entities"] if x["bbox"] and abs((x["bbox"][0][0] + x["bbox"][1][0]) / 2 - 20000) < 400
+               and abs((x["bbox"][0][1] + x["bbox"][1][1]) / 2 - 20000) < 400), None)
+    cx = cy = None
+    if bb:
+        cx, cy = (bb[0][0] + bb[1][0]) / 2, (bb[0][1] + bb[1][1]) / 2
+    check("A: ai:text-j \"MC\" - chữ A nằm giữa vòng tròn trục (lệch tâm < 10% chiều cao chữ)",
+          r.get("ok") and r["result"][:2] == [1, 2] and bb and abs(cx - 20000) < 35 and abs(cy - 20000) < 35,
+          f"{r.get('result') or r} tâm=({cx},{cy})")
     spec = json.load(open(os.path.join(ROOT, "src", "ai_autocad", "examples", "nha_pho_5x12.json"), encoding="utf-8"))
     try:
         ok = live_tools.draw_plan(spec)["ok"]

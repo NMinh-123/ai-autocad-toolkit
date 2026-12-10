@@ -146,7 +146,7 @@ CLAUDE_TOOLS = [
     {"name": "acad_run_lisp",
      "description": ("Chạy mã AutoLISP trong bản vẽ đang mở và trả về giá trị của biểu thức cuối. Mã tự động qua cổng "
                      "kiểm tra: lỗi → bị từ chối. Ưu tiên dùng hàm ai:* (ai:line p1 p2 layer), (ai:pline pts closed layer), "
-                     "(ai:circle c r layer), (ai:text p s h_paper scale layer), (ai:layer name), bọc bằng "
+                     "(ai:circle c r layer), (ai:text p s h_paper scale layer), (ai:text-j p s h_paper scale layer \"MC\") (chữ căn giữa tại p), (ai:layer name), bọc bằng "
                      "(ai:begin)...(ai:end) để có UNDO. Đơn vị mm. Thao tác xoá/sửa hàng loạt cần confirm_risky=true "
                      "SAU KHI người dùng đồng ý."),
      "input_schema": {"type": "object", "properties": {

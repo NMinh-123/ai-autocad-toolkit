@@ -210,6 +210,19 @@ def build_std_lisp(path: str, std: dict | None = None) -> str:
   (entmakex (list '(0 . "TEXT") (cons 8 (ai:layer lay)) (cons 7 (ai:vn-style)) (cons 10 p)
                   (cons 40 (* h_paper scale)) (cons 1 s))))
 
+;; Chữ có căn lề. just: "L" "C" "R" "M" (theo đường chân) hoặc "TL" "TC" "TR" "ML" "MC" "MR" "BL" "BC" "BR".
+;; "MC" = tâm chữ nằm đúng tại p (vd chữ trong vòng tròn ký hiệu trục). Mã DXF 72 (ngang) / 73 (dọc), điểm căn = 11.
+(defun ai:text-j (p s h_paper scale lay just / j)
+  (setq j (cdr (assoc (strcase just)
+                 '(("L" 0 0) ("C" 1 0) ("R" 2 0) ("M" 4 0)
+                   ("TL" 0 3) ("TC" 1 3) ("TR" 2 3) ("ML" 0 2) ("MC" 1 2) ("MR" 2 2)
+                   ("BL" 0 1) ("BC" 1 1) ("BR" 2 1)))))
+  (if (null j) (setq j '(0 0)))
+  (if (equal j '(0 0))
+    (ai:text p s h_paper scale lay)
+    (entmakex (list '(0 . "TEXT") (cons 8 (ai:layer lay)) (cons 7 (ai:vn-style)) (cons 10 p) (cons 11 p)
+                    (cons 40 (* h_paper scale)) (cons 1 s) (cons 72 (car j)) (cons 73 (cadr j))))))
+
 (defun ai:dim (p1 p2 pdim lay / old)
   (setq old (getvar "CLAYER"))
   (setvar "CLAYER" (ai:layer lay))

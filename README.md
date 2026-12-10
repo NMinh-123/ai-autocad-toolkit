@@ -4,7 +4,7 @@
 
 <img src="docs/images/nha_pho_5x12.png" alt="Bản vẽ mặt bằng nhà phố 5x12m do kit sinh ra" width="320" align="right">
 
-> Trạng thái: **0.1.3, thử nghiệm.** Đã kiểm thử: Linux (49/49, AutoCAD giả lập); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (37/37, gồm 17 tool MCP: 48/48)**; **Windows 11 + ZWCAD 2026 thật (37/37)**. Hãy thử trên bản sao bản vẽ trước.
+> Trạng thái: **0.1.4, thử nghiệm.** Đã kiểm thử: Linux (49/49, AutoCAD giả lập); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (37/37, gồm 17 tool MCP: 48/48)**; **Windows 11 + ZWCAD 2026 thật (37/37)**. Hãy thử trên bản sao bản vẽ trước.
 
 ---
 
