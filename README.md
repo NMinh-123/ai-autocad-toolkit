@@ -73,7 +73,8 @@ Trong AutoCAD gõ `AI`, ví dụ: *"Vẽ mặt cắt dầm 220x400 tỉ lệ 1/2
 Cửa sổ chat riêng nằm cạnh AutoCAD: gõ yêu cầu, xem từng bước AI làm (đọc bản vẽ, chạy LISP, kết quả từng bước), AI vẽ
 thẳng vào bản vẽ đang mở. Dùng chung agent, cổng kiểm tra LISP và cảnh báo injection với lệnh `AI`.
 
-**Cài bản đóng gói (không cần Python):** tải `AI-AutoCAD-<phiên bản>-win64.zip` ở trang Releases, giải nén, rồi chạy:
+**Cài bản đóng gói (không cần Python):** chạy `AI-AutoCAD-<phiên bản>-setup.exe` (trình cài đặt, cài theo người dùng,
+không cần admin, gỡ trong Settings > Apps). Hoặc dùng bản zip: tải `AI-AutoCAD-<phiên bản>-win64.zip`, giải nén, rồi chạy:
 ```bash
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
@@ -118,8 +119,8 @@ Tính năng:
 powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 ```
 Kết quả: `dist\AI-AutoCAD\AI-AutoCAD.exe` và `dist\AI-AutoCAD-<phiên bản>-win64.zip` (khoảng 49 MB, kèm
-`install.ps1`/`uninstall.ps1`). Máy build có Inno Setup 6 thì script tạo thêm `AI-AutoCAD-<phiên bản>-setup.exe` từ
-`packaging/windows/AI-AutoCAD.iss`.
+`install.ps1`/`uninstall.ps1`). Máy build có Inno Setup 6 (đã thử với 6.7.4) thì script tạo thêm
+`AI-AutoCAD-<phiên bản>-setup.exe` (khoảng 40 MB) từ `packaging/windows/AI-AutoCAD.iss`.
 
 ### 2. Dùng với Claude Desktop / Claude Code (MCP)
 
