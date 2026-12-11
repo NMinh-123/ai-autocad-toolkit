@@ -159,7 +159,8 @@
   function showUsage(t, cost, cap) {
     var tin = (t.input_tokens || 0) + (t.cache_read_input_tokens || 0) + (t.cache_creation_input_tokens || 0);
     if (cap != null) capNow = cap;
-    $("usage").textContent = "token: " + fmt(tin) + " vào · " + fmt(t.output_tokens || 0) + " ra · ≈ " + money(cost) +
+    var hit = tin ? Math.round(100 * (t.cache_read_input_tokens || 0) / tin) : 0;
+    $("usage").textContent = "token: " + fmt(tin) + " vào (cache " + hit + "%) · " + fmt(t.output_tokens || 0) + " ra · ≈ " + money(cost) +
       (capNow > 0 ? " / trần " + money(capNow) : "");
   }
   function showCost(cost) {

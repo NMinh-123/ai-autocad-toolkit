@@ -450,6 +450,37 @@ def test_app_g2(tmp):
         live_tools._steps.clear()
 
 
+def test_agent_prompt_caching():
+    """Agent nhúng phải bật prompt caching và gửi phần đầu (system, tools) giống hệt từng byte qua các bước."""
+    import ai_autocad.bridge as br
+    from types import SimpleNamespace as NS
+    from ai_autocad import agent_service
+    from ai_autocad.bridge.fake_backend import FakeBackend
+    old = getattr(br, "_backend", None)
+    br._backend = FakeBackend(os.path.join(tempfile.mkdtemp(), "c.dxf"))
+    seen = []
+
+    def create(**kw):
+        seen.append(json.dumps({k: kw[k] for k in ("system", "tools")}, sort_keys=True, ensure_ascii=False)
+                    + json.dumps(kw.get("cache_control")))
+        u = NS(input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        if len(seen) < 3:
+            return NS(stop_reason="tool_use", usage=u, content=[NS(type="tool_use", id=f"c{len(seen)}", name="acad_status", input={})])
+        return NS(stop_reason="end_turn", usage=u, content=[NS(type="text", text="xong")])
+    try:
+        ag = agent_service.Agent(client=NS(beta=NS(messages=NS(create=create))), notify=lambda m: None)
+        ag.ask("kiểm tra")
+        ag.ask("lần nữa")
+        first = json.loads(seen[0][:seen[0].rindex('{"type"')])      # bỏ phần cache_control ở cuối chuỗi
+        check("cache: breakpoint trên system + cache tự động cho đuôi hội thoại",
+              first["system"][-1].get("cache_control") == {"type": "ephemeral"} and seen[0].endswith('{"type": "ephemeral"}'),
+              seen[0][-120:])
+        check("cache: system + tools giống hệt từng byte qua mọi bước và mọi lượt", len(set(seen)) == 1 and len(seen) == 4,
+              str(len(set(seen))))
+    finally:
+        br._backend = old
+
+
 def test_trusted_paths(tmp):
     """Dò thư mục job trong TRUSTEDPATHS (không cần AutoCAD: giả lập lời gọi COM)."""
     from ai_autocad.bridge.com_backend import ComBackend
@@ -820,6 +851,7 @@ def main():
         test_app_g2(tmp)
         test_eval_agent_replay(tmp)
         test_trusted_paths(tmp)
+        test_agent_prompt_caching()
         test_eval_gate(tmp)
         test_tokens(tmp)
         test_eval_graders(tmp)

@@ -4,7 +4,7 @@
 
 <img src="docs/images/nha_pho_5x12.png" alt="Bản vẽ mặt bằng nhà phố 5x12m do kit sinh ra" width="320" align="right">
 
-> Trạng thái: **0.2.0, thử nghiệm.** Có ứng dụng chat Windows (`AI-AutoCAD.exe`, bản cài không cần Python). Bộ eval 24 tác vụ (Claude thật trên AutoCAD 2027, k=3: pass^3 96%; agent nhúng của ứng dụng chạy lời giải tham chiếu trên AutoCAD 2027 thật: 24/24). Đã kiểm thử: Linux (157/157, AutoCAD giả lập, gồm MCP qua HTTP có token); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (20/20 + duyệt/hoàn tác 6/6, ứng dụng đã cài: vẽ, duyệt, hoàn tác, lịch sử, Trusted Locations, `--mcp`)**; **Windows 11 + ZWCAD 2026 thật (20/20 + 6/6)**. Hãy thử trên bản sao bản vẽ trước.
+> Trạng thái: **0.2.1, thử nghiệm.** Agent của ứng dụng chat bật prompt caching (giảm chi phí mỗi lần vẽ). Có ứng dụng chat Windows (`AI-AutoCAD.exe`, bản cài không cần Python). Bộ eval 24 tác vụ (Claude thật trên AutoCAD 2027, k=3: pass^3 96%; agent nhúng của ứng dụng chạy lời giải tham chiếu trên AutoCAD 2027 thật: 24/24). Đã kiểm thử: Linux (157/157, AutoCAD giả lập, gồm MCP qua HTTP có token); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (20/20 + duyệt/hoàn tác 6/6, ứng dụng đã cài: vẽ, duyệt, hoàn tác, lịch sử, Trusted Locations, `--mcp`)**; **Windows 11 + ZWCAD 2026 thật (20/20 + 6/6)**. Hãy thử trên bản sao bản vẽ trước.
 
 ---
 

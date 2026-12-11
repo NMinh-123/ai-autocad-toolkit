@@ -63,6 +63,19 @@ LAYER CHUẨN: {layers}
 Cỡ chữ khi in cho phép (mm): {std['text_heights_paper_mm']}"""
 
 
+_SYSTEM_BLOCKS: list | None = None
+
+
+def cached_system() -> list:
+    """System prompt dạng khối có breakpoint cache. Dựng MỘT lần mỗi tiến trình để giữ đúng từng byte giữa các
+    request (đổi một byte là mất cache của toàn bộ phần sau). Thứ tự render: tools → system → messages, nên breakpoint
+    này cache cả định nghĩa tool, dùng chung cho mọi hội thoại."""
+    global _SYSTEM_BLOCKS
+    if _SYSTEM_BLOCKS is None:
+        _SYSTEM_BLOCKS = [{"type": "text", "text": system_prompt(), "cache_control": {"type": "ephemeral"}}]
+    return _SYSTEM_BLOCKS
+
+
 class Agent:
     """Vòng tool-use với Claude. `on_event(dict)` (tuỳ chọn) nhận từng bước để giao diện hiển thị:
     {"type": "text"|"tool"|"tool_done"|"usage", ...}. `cancel.set()` dừng sau bước đang chạy (an toàn: không bao giờ
@@ -93,9 +106,14 @@ class Agent:
             resp = self.client.beta.messages.create(
                 model=MODEL,
                 max_tokens=16000,
-                system=system_prompt(),
+                system=cached_system(),
                 tools=live_tools.CLAUDE_TOOLS,
                 messages=self.messages,
+                # Prompt caching: mỗi bước gửi lại TOÀN BỘ hội thoại (system, tool, lịch sử, ảnh chụp, kết quả đọc
+                # bản vẽ). Breakpoint tự động ở cuối cho phần đuôi hội thoại; breakpoint cố định trên system (xem
+                # cached_system) cho phần đầu dùng chung mọi hội thoại. Phần đã cache tính giá đọc cache thay vì giá
+                # đầy đủ. Muốn giữ cache: KHÔNG sửa system/tools/lịch sử giữa chừng, chỉ nối thêm.
+                cache_control={"type": "ephemeral"},
                 output_config={"effort": "medium"},
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
