@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import tempfile
+import threading
 import time
 
 
@@ -63,13 +64,20 @@ Cỡ chữ khi in cho phép (mm): {std['text_heights_paper_mm']}"""
 
 
 class Agent:
-    def __init__(self, client=None, notify=print):
+    """Vòng tool-use với Claude. `on_event(dict)` (tuỳ chọn) nhận từng bước để giao diện hiển thị:
+    {"type": "text"|"tool"|"tool_done"|"usage", ...}. `cancel.set()` dừng sau bước đang chạy (an toàn: không bao giờ
+    để lại tool_use thiếu tool_result trong lịch sử)."""
+
+    def __init__(self, client=None, notify=print, on_event=None):
         if client is None:
             import anthropic
             client = anthropic.Anthropic()
         self.client = client
         self.notify = notify
+        self.on_event = on_event or (lambda ev: None)
+        self.cancel = threading.Event()
         self.messages: list = []
+        self.approve = ask_user
 
     def reset(self):
         self.messages = []
@@ -77,7 +85,10 @@ class Agent:
     def ask(self, text: str) -> str:
         self.messages.append({"role": "user", "content": text})
         self._flags: dict = {}
+        self.cancel.clear()
         for step in range(MAX_STEPS):
+            if self.cancel.is_set():
+                return with_injection_warning("Đã dừng theo yêu cầu của bạn.", self._flags)
             resp = self.client.beta.messages.create(
                 model=MODEL,
                 max_tokens=16000,
@@ -90,6 +101,10 @@ class Agent:
             )
             # giữ nguyên toàn bộ content (kể cả thinking) khi gửi lại
             self.messages.append({"role": "assistant", "content": resp.content})
+            u = getattr(resp, "usage", None)
+            if u is not None:
+                self.on_event({"type": "usage", **{k: getattr(u, k, 0) or 0 for k in (
+                    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}})
             if resp.stop_reason == "refusal":
                 return "Yêu cầu bị từ chối."
             if resp.stop_reason == "pause_turn":
@@ -98,11 +113,17 @@ class Agent:
             if not calls:
                 return with_injection_warning(
                     "".join(b.text for b in resp.content if b.type == "text").strip() or "(xong)", self._flags)
+            said = "".join(b.text for b in resp.content if b.type == "text").strip()
+            if said:
+                self.on_event({"type": "text", "text": said})
             results = []
             for c in calls:
                 self.notify(f"→ {c.name}")
-                content, is_err = live_tools.execute_for_claude(c.name, dict(c.input or {}), approve=ask_user)
+                self.on_event({"type": "tool", "id": c.id, "name": c.name, "input": dict(c.input or {})})
+                content, is_err = live_tools.execute_for_claude(c.name, dict(c.input or {}), approve=self.approve)
                 _collect_flags(content, self._flags)
+                self.on_event({"type": "tool_done", "id": c.id, "name": c.name, "is_error": bool(is_err),
+                               "result": content if isinstance(content, str) else "(ảnh chụp màn hình)"})
                 results.append({"type": "tool_result", "tool_use_id": c.id, "content": content,
                                 **({"is_error": True} if is_err else {})})
             self.messages.append({"role": "user", "content": results})

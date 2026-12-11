@@ -159,6 +159,127 @@ def test_approval_and_undo():
         live_tools._steps.clear()
 
 
+# --------------------------------------------------------------------------- 1e. ứng dụng chat (lõi, không cần pywebview)
+def test_app():
+    import threading
+    import time
+    from types import SimpleNamespace
+    import ai_autocad.bridge as br
+    from ai_autocad.bridge import live_tools
+    from ai_autocad.bridge.fake_backend import FakeBackend
+    from ai_autocad.app.core import ChatSession, KeyStore, ScriptedClient
+    from ai_autocad.app.main import js_event_call
+
+    old = getattr(br, "_backend", None)
+    be = br._backend = FakeBackend(os.path.join(tempfile.mkdtemp(), "app.dxf"))
+    threads = set()
+    orig_run = be.run_lisp
+    be.run_lisp = lambda *a, **k: threads.add(threading.current_thread().name) or orig_run(*a, **k)
+
+    def collect():
+        evs, done = [], threading.Event()
+        def emit(ev):
+            evs.append(ev)
+            if ev["type"] == "idle":
+                done.set()
+        return evs, done, emit
+
+    try:
+        live_tools._steps.clear()
+        evs, done, emit = collect()
+        s = ChatSession(emit, keys=KeyStore(use_keyring=False), client_factory=ScriptedClient)
+        n0 = be.status()["modelspace_entities"]
+        r = s.send("vẽ khung demo")
+        check("app: send trả về ngay", r["ok"])
+        check("app: lượt chạy xong", done.wait(30))
+        kinds = [e["type"] for e in evs]
+        check("app: thứ tự sự kiện start → tool → answer → idle",
+              kinds[0] == "start" and kinds[-2:] == ["answer", "idle"] and kinds.count("tool") == 2
+              and kinds.count("tool_done") == 2, str(kinds))
+        check("app: kịch bản vẽ thật lên backend (khung + chữ)", be.status()["modelspace_entities"] == n0 + 2)
+        import re as _re
+        from ai_autocad.toolkit.cad_standard import load_standard
+        lays = set(_re.findall(r'"([A-Z]-[A-Z-]+)"', ScriptedClient.LISP))
+        check("app: kịch bản demo chỉ dùng layer chuẩn", lays and lays <= set(load_standard()["layers"]), str(lays))
+        check("app: mọi lời gọi CAD chạy trên MỘT luồng worker", threads == {"cad-worker_0"}, str(threads))
+        check("app: đếm token", s.state()["usage"]["input_tokens"] == 3000)
+        check("app: chọn CAD giả lập", s.select_cad("fake")["ok"])
+        check("app: ProgID lạ bị từ chối", not s.select_cad("Evil.Application")["ok"])
+        check("app: dò CAD (giả lập)", s.list_cads()["cads"][0]["progid"] == "fake")
+
+        # bận: lời gọi thứ hai bị từ chối; dừng: kết thúc sau bước hiện tại, lịch sử không còn tool_use treo
+        gate = threading.Event()
+
+        class Looping:
+            def __init__(self):
+                self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create))
+                self.i = 0
+
+            def create(self, **_):
+                gate.wait(10)
+                self.i += 1
+                return SimpleNamespace(stop_reason="tool_use", usage=None, content=[
+                    SimpleNamespace(type="tool_use", id=f"t{self.i}", name="acad_status", input={})])
+
+        evs, done, emit = collect()
+        s2 = ChatSession(emit, keys=KeyStore(use_keyring=False), client_factory=Looping)
+        s2.send("lặp")
+        time.sleep(0.2)
+        busy = s2.send("lần hai")
+        check("app: đang bận thì từ chối tin thứ hai", not busy["ok"] and s2.busy)
+        check("app: đang bận thì không xoá hội thoại", not s2.reset()["ok"])
+        s2.stop()
+        gate.set()
+        check("app: Dừng kết thúc lượt", done.wait(10))
+        ans = [e for e in evs if e["type"] == "answer"]
+        msgs = s2.agent.messages
+        used = {b.id for m in msgs if m["role"] == "assistant" for b in m["content"]}
+        answered = {r["tool_use_id"] for m in msgs if m["role"] == "user" and isinstance(m["content"], list)
+                    for r in m["content"]}
+        check("app: Dừng → câu trả lời 'đã dừng', không tool_use treo",
+              ans and "dừng" in ans[0]["text"] and used == answered, f"{ans} {used} {answered}")
+        s2.close()
+
+        # BYOK: chưa có khoá → lỗi thân thiện; khoá không lọt vào sự kiện
+        evs, done, emit = collect()
+        s3 = ChatSession(emit, keys=KeyStore(use_keyring=False))
+        saved = os.environ.pop("ANTHROPIC_API_KEY", None)
+        try:
+            check("app: chưa có khoá → has_key False", not s3.state()["has_key"])
+            s3.send("vẽ")
+            done.wait(10)
+            err = [e for e in evs if e["type"] == "error"]
+            check("app: chưa có khoá → báo nhập khoá", err and "khoá API" in err[0]["text"], str(err))
+            secret = "sk-ant-test-SECRET-123"
+            s3.set_key(secret, remember=False)
+            st = s3.state()
+            check("app: nhập khoá → has_key, nguồn 'phiên này', không trả khoá ra",
+                  st["has_key"] and st["key_source"] == "phiên này" and secret not in json.dumps(st))
+            check("app: khoá không có trong sự kiện", secret not in json.dumps(evs))
+            s3.forget_key()
+            check("app: quên khoá", not s3.state()["has_key"])
+        finally:
+            if saved is not None:
+                os.environ["ANTHROPIC_API_KEY"] = saved
+        s3.close()
+        js = js_event_call({"type": "text", "text": "a\u2028b</script><img src=x onerror=alert(1)>"})
+        check("app: sự kiện gửi JS được escape (U+2028, ký tự ngoài ASCII)",
+              "\u2028" not in js and "\\u2028" in js and js.isascii(),
+              js)
+        from ai_autocad.app.main import window_geometry
+        for sw, sh in ((1280, 800), (1366, 768), (1920, 1080), (800, 600)):
+            fake_wv = SimpleNamespace(screens=[SimpleNamespace(width=sw, height=sh)])
+            w, h, x, y = window_geometry(fake_wv)
+            if not (x + w <= sw and y + h <= sh - 48):
+                break
+        check("app: cửa sổ nằm gọn trong màn hình (trừ thanh tác vụ)", x + w <= sw and y + h <= sh - 48,
+              f"{sw}x{sh}: {w}x{h}+{x}+{y}")
+        s.close()
+    finally:
+        br._backend = old
+        live_tools._steps.clear()
+
+
 # --------------------------------------------------------------------------- 1d. bộ chấm eval tự kiểm tra
 def test_eval_graders(tmp):
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "evals", "run.py")
@@ -469,6 +590,7 @@ def main():
         test_lisp_gate()
         test_injection_flag()
         test_approval_and_undo()
+        test_app()
         test_eval_gate(tmp)
         test_tokens(tmp)
         test_eval_graders(tmp)

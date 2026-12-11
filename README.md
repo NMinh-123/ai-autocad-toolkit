@@ -16,7 +16,7 @@ Cần Python 3.10 trở lên và git.
 pip install "ai-autocad-toolkit[all] @ git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
 ```
 
-- `[all]` = `[agent]` (Claude API cho lệnh `AI` trong AutoCAD) cộng `[windows]` (pywin32, pillow, pyautogui để điều khiển AutoCAD).
+- `[all]` = `[agent]` (Claude API cho lệnh `AI` trong AutoCAD), `[windows]` (pywin32, pillow, pyautogui để điều khiển AutoCAD) và `[app]` (ứng dụng chat: pywebview, keyring).
 - Chỉ cần công cụ kiểm tra/sinh bản vẽ, không điều khiển AutoCAD:
   ```bash
   pip install "git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
@@ -67,6 +67,37 @@ ai-autocad-agent
 ```
 
 Trong AutoCAD gõ `AI`, ví dụ: *"Vẽ mặt cắt dầm 220x400 tỉ lệ 1/25 tại điểm tôi chọn"*.
+
+### 1b. Ứng dụng chat trên Windows (thử nghiệm)
+
+Cửa sổ chat riêng nằm cạnh AutoCAD: gõ yêu cầu, xem từng bước AI làm (đọc bản vẽ, chạy LISP, kết quả từng bước), AI vẽ
+thẳng vào bản vẽ đang mở. Dùng chung agent, cổng kiểm tra LISP, hộp thoại duyệt và cảnh báo injection với lệnh `AI`.
+
+```bash
+pip install "ai-autocad-toolkit[app] @ git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
+```
+```bash
+ai-autocad-app
+```
+
+- Cần khoá API Anthropic của bạn (BYOK, tạo tại console.anthropic.com). Nhập trong ứng dụng (nút ⚙). Khoá chỉ nằm
+  trong bộ nhớ, hoặc trong Windows Credential Manager nếu chọn "Nhớ khoá". Không ghi ra file hay log.
+- Gói Claude Pro/Max không dùng được trong ứng dụng bên thứ ba. Muốn dùng gói thì đi đường 2 bên dưới (Claude
+  Desktop/Code + MCP server).
+- Ô trên cùng chọn CAD đang mở (AutoCAD, ZWCAD, GstarCAD, BricsCAD qua COM; AutoCAD LT chưa hỗ trợ).
+- `ai-autocad-app --demo` chạy một kịch bản vẽ mẫu (khung 3000x2000 và chữ DEMO) mà không gọi Claude, để kiểm tra kết
+  nối CAD trước khi nhập khoá.
+- Mọi thao tác CAD chạy trên một luồng riêng, nên cửa sổ chat không đơ khi AutoCAD bận. Nút Dừng dừng sau bước đang chạy.
+
+**Bản đóng gói (không cần cài Python).** Build trên Windows tại gốc repo:
+```bash
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+```
+Kết quả là `dist\AI-AutoCAD\AI-AutoCAD.exe` và `dist\AI-AutoCAD-<phiên bản>-win64.zip` (khoảng 46 MB). Người dùng
+giải nén zip rồi chạy `AI-AutoCAD.exe`. Máy cần WebView2 Runtime (có sẵn trên Windows 10/11 cập nhật). Lỗi khởi động
+được ghi vào `%LOCALAPPDATA%\ai-autocad\app-crash.log` và báo bằng hộp thoại. Thư mục job LISP (`~/ai_cad/jobs`) vẫn
+phải nằm trong Trusted Locations của AutoCAD như hướng dẫn ở mục 1. Exe chưa ký số nên Windows SmartScreen sẽ cảnh báo
+khi chạy lần đầu.
 
 ### 2. Dùng với Claude Desktop / Claude Code (MCP)
 
@@ -162,11 +193,13 @@ src/ai_autocad/
 ├── mcp_server.py        lệnh ai-autocad-mcp (MCP stdio/HTTP, cần mcp >= 2.3)
 ├── auth.py              bearer token + scope cho MCP qua HTTP
 ├── agent_service.py     lệnh ai-autocad-agent (nhận lệnh AI từ AutoCAD, vòng tool-use với Claude)
+├── app/                 lệnh ai-autocad-app: core.py (phiên chat, luồng CAD, khoá), main.py (pywebview), static/ (giao diện)
 ├── bridge/              điều khiển AutoCAD: com_backend (Windows), fake_backend (giả lập), live_tools
 ├── toolkit/             DSL, validator, DXF/LISP writer, lisp_gate (lint/harden), cad_standard
 ├── lisp/ai_bridge.lsp   phía AutoCAD: lệnh AI, AIRESET, trao đổi kết quả
 ├── standards/           tiêu chuẩn CAD mẫu (layer, màu, cỡ chữ, alias)
 └── examples/            spec mẫu, LISP mẫu (tốt/xấu), DXF giả lập
+packaging/windows/       build.ps1 (PyInstaller onedir + zip), app_entry.py, make_icon.py
 ```
 
 ## Kiểm thử

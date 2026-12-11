@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>AI AutoCAD</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">AI AutoCAD<span id="demo" class="tag" hidden>demo</span></div>
+  <div class="cad">
+    <span id="cadDot" class="dot" title="Trạng thái kết nối CAD"></span>
+    <select id="cadSel" aria-label="Phần mềm CAD đang mở"><option>Đang dò CAD…</option></select>
+    <button id="cadRefresh" class="icon" title="Dò lại CAD đang mở" aria-label="Dò lại CAD">↻</button>
+  </div>
+  <div class="actions">
+    <button id="newChat" class="icon" title="Hội thoại mới" aria-label="Hội thoại mới">＋</button>
+    <button id="settings" class="icon" title="Khoá API" aria-label="Cài đặt khoá API">⚙</button>
+  </div>
+</header>
+
+<main id="log" aria-live="polite">
+  <div class="empty" id="empty">
+    <h1>Vẽ bằng lời</h1>
+    <p>Mô tả việc cần làm, AI điều khiển bản vẽ đang mở trong CAD. Mỗi lần vẽ là một bước Undo.</p>
+    <div class="examples">
+      <button class="ex">Vẽ lưới trục 3 trục dọc cách 6000, 2 trục ngang cách 5000 tại gốc toạ độ</button>
+      <button class="ex">Đếm số cột trên layer S-COLS</button>
+      <button class="ex">Vẽ mặt cắt dầm 220x400 có 4 thanh Ø16 tại điểm tôi chọn</button>
+    </div>
+  </div>
+</main>
+
+<footer class="composer">
+  <div class="meta"><span id="status">Sẵn sàng</span><span id="usage"></span></div>
+  <div class="row">
+    <textarea id="input" rows="2" placeholder="Nhập yêu cầu… (Enter gửi, Shift+Enter xuống dòng)" aria-label="Yêu cầu"></textarea>
+    <button id="send" class="primary">Gửi</button>
+  </div>
+</footer>
+
+<dialog id="keyDlg">
+  <form id="keyForm">
+    <h2>Khoá API Anthropic</h2>
+    <p class="muted">Ứng dụng gọi Claude bằng khoá của bạn (tạo tại console.anthropic.com). Khoá không ghi ra file hay log.
+      Có gói Claude (Pro/Max)? Gói không dùng được trong ứng dụng bên thứ ba; hãy dùng Claude Desktop hoặc Claude Code
+      với MCP server của kit.</p>
+    <p id="keySrc" class="muted"></p>
+    <input id="keyIn" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" aria-label="Khoá API">
+    <label class="chk"><input id="keyRemember" type="checkbox" checked> Nhớ khoá (Windows Credential Manager)</label>
+    <p id="keyMsg" class="muted"></p>
+    <div class="dlgBtns">
+      <button type="button" id="keyForget" class="ghost">Xoá khoá đã lưu</button>
+      <span class="grow"></span>
+      <button type="button" id="keyCancel" class="ghost">Đóng</button>
+      <button type="submit" class="primary">Lưu</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="md.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -26,17 +26,26 @@ dependencies = [
 
 [project.optional-dependencies]
 agent = ["anthropic"]
+app = [
+  "anthropic",
+  "pywebview>=5",
+  "keyring",
+  "pywin32; sys_platform == 'win32'",
+]
 windows = [
   "pywin32; sys_platform == 'win32'",
   "pillow",
   "pyautogui",
 ]
-all = ["ai-autocad-toolkit[agent,windows]"]
+all = ["ai-autocad-toolkit[agent,windows,app]"]
 
 [project.scripts]
 ai-autocad = "ai_autocad.cli:main"
 ai-autocad-mcp = "ai_autocad.mcp_server:main"
 ai-autocad-agent = "ai_autocad.agent_service:main"
+
+[project.gui-scripts]
+ai-autocad-app = "ai_autocad.app.main:main"
 
 [project.urls]
 Homepage = "https://github.com/NMinh-123/ai-autocad-toolkit"
@@ -51,4 +60,5 @@ ai_autocad = [
   "examples/*.json",
   "examples/*.py",
   "examples/lisp/*.lsp",
+  "app/static/*",
 ]
