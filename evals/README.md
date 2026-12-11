@@ -36,6 +36,15 @@ python evals/run.py --mode mutant
 AI_CAD_MCP_TOKEN=<token> python evals/run.py --mode claude --target http --mcp http://<máy-CAD>:8765/mcp --new-doc-cmd "<lệnh tạo bản vẽ mới>" --k 3
 ```
 
+Đo **agent nhúng** của kit (agent của ứng dụng chat `ai-autocad-app` và lệnh `AI`) thay vì Claude Code. Agent gọi
+Claude API bằng khoá của bạn; chi phí trong báo cáo là ước tính theo bảng giá API:
+```bash
+ANTHROPIC_API_KEY=<khoá> python evals/run.py --mode agent --target http --mcp http://<máy-CAD>:8765/mcp --new-doc-cmd "<lệnh tạo bản vẽ mới>" --k 3 --gate
+```
+`--agent-client replay` phát lại lời giải tham chiếu qua đúng vòng tool-use đó, không tốn token, để kiểm tra phần nối dây
+(agent → tool → CAD → bộ chấm). Bản này nằm trong `tests/test_kit.py` (backend giả lập) và đã đạt 24/24 trên AutoCAD 2027
+thật qua MCP HTTP. Như `claude -p`, chế độ agent không có người duyệt nên thao tác rủi ro luôn bị từ chối.
+
 Tuỳ chọn: `--only A,B3` (nhóm hoặc tác vụ), `--model <id>`, `--k N`, `--out <thư mục>`.
 Mỗi lần chạy ghi `evals/results/<thời điểm>_<mode>_<target>/`: `results.json`, `report.md`, transcript `*.jsonl`.
 

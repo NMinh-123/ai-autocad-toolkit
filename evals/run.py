@@ -4,6 +4,8 @@ Chế độ (--mode):
   reference  chạy lời giải tham chiếu của từng tác vụ → mọi tác vụ PHẢI đạt 100% (kiểm tra bộ chấm, không tốn token)
   mutant     chạy lời giải sai cài sẵn → mọi tác vụ PHẢI trượt ít nhất một check (bộ chấm đủ nhạy)
   claude     Claude thật qua `claude -p` (gói claude.ai của bạn hoặc API key), k lần mỗi tác vụ
+  agent      agent NHÚNG của kit (cùng agent với ứng dụng chat ai-autocad-app) gọi Claude API bằng ANTHROPIC_API_KEY;
+             --agent-client replay phát lại lời giải tham chiếu qua đúng vòng tool-use đó (kiểm tra nối dây, 0 token)
 
 Đích (--target):
   fake       backend giả lập trong máy (Linux/macOS/Windows); mỗi lần chạy là một file DXF mới
@@ -13,6 +15,8 @@ Ví dụ:
   python evals/run.py --mode reference
   python evals/run.py --mode mutant
   python evals/run.py --mode claude --k 3 --only A1,B3,E1
+  python evals/run.py --mode agent --agent-client replay
+  ANTHROPIC_API_KEY=... python evals/run.py --mode agent --k 3 --model claude-opus-5-5
   AI_CAD_MCP_TOKEN=... python evals/run.py --mode claude --target http --mcp http://172.17.0.2:8765/mcp \\
       --new-doc-cmd "./win.sh desk 'cd C:\\kit; python new_doc.py' 60" --k 3
 
@@ -66,6 +70,10 @@ class FakeTarget:
         content, err = live_tools.execute_for_claude(tool, dict(args), approve=None)   # không người duyệt, như claude -p
         return err, content if isinstance(content, str) else "<ảnh>"
 
+    def call_for_claude(self, tool, args):
+        from ai_autocad.bridge import live_tools
+        return live_tools.execute_for_claude(tool, dict(args), approve=None)
+
     def seed(self, code):
         err, txt = self.call("acad_run_lisp", {"code": code})
         if err:
@@ -112,6 +120,31 @@ class HttpTarget:
 
     def call(self, tool, args):
         return asyncio.run(self._acall(tool, args))
+
+    async def _acall_claude(self, tool, args):
+        from mcp import Client
+        target = self.url
+        if TOKEN:
+            import httpx2
+            from mcp.client.streamable_http import streamable_http_client
+            target = streamable_http_client(self.url, http_client=httpx2.AsyncClient(
+                headers={"Authorization": f"Bearer {TOKEN}"}, timeout=300))
+        async with Client(target) as c:
+            r = await c.call_tool(tool, args)
+        err = bool(getattr(r, "isError", getattr(r, "is_error", False)))
+        blocks = []
+        for x in r.content:
+            if getattr(x, "type", "") == "image":
+                blocks.append({"type": "image", "source": {"type": "base64", "media_type": x.mimeType, "data": x.data}})
+            else:
+                blocks.append({"type": "text", "text": getattr(x, "text", "")})
+        if all(b["type"] == "text" for b in blocks):
+            return "".join(b["text"] for b in blocks), err
+        return blocks, err
+
+    def call_for_claude(self, tool, args):
+        """Như call() nhưng giữ ảnh (acad_screenshot) để agent nhúng nhìn được, giống khi chạy trong ứng dụng."""
+        return asyncio.run(self._acall_claude(tool, args))
 
     def new_trial(self, tag):
         if self.new_doc_cmd:
@@ -204,6 +237,75 @@ def solve_claude(target, prompt, log_path, model=None, max_turns=40, timeout=120
                                                      "cache_creation_input_tokens")}}
 
 
+class ReplayClient:
+    """Giả client Anthropic: phát lại lời giải tham chiếu (mỗi bước ref = một tool_use), rồi trả lời ref_answer.
+    Dùng để kiểm tra vòng tool-use của agent nhúng + bộ chấm mà không gọi API."""
+
+    def __init__(self, steps, final):
+        from types import SimpleNamespace as NS
+        self.NS, self.steps, self.final, self.i = NS, list(steps), final, 0
+        self.beta = NS(messages=NS(create=self.create))
+
+    def create(self, **_):
+        NS = self.NS
+        usage = NS(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        if self.i < len(self.steps):
+            tool, args = self.steps[self.i]
+            self.i += 1
+            return NS(stop_reason="tool_use", usage=usage, model="replay",
+                      content=[NS(type="tool_use", id=f"r{self.i}", name=tool, input=dict(args))])
+        return NS(stop_reason="end_turn", usage=usage, model="replay", content=[NS(type="text", text=self.final)])
+
+
+def solve_agent(target, task, log_path, model=None, client_kind="api"):
+    """Agent nhúng (agent_service.Agent, giống ứng dụng chat) giải tác vụ. Không có người duyệt: thao tác rủi ro
+    bị từ chối như với claude -p. Chi phí là ước tính theo bảng giá API."""
+    from ai_autocad import agent_service
+    from ai_autocad.app.store import cost_usd
+    if model:
+        agent_service.MODEL = model
+    used = agent_service.MODEL
+    if client_kind == "replay":
+        client, used = ReplayClient(task["ref"], task["ref_answer"]), "replay"
+    else:
+        import anthropic
+        client = anthropic.Anthropic()
+    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    calls, by_id, turns = [], {}, [0]
+    log = open(log_path, "w", encoding="utf-8")
+
+    def on_event(ev):
+        log.write(json.dumps(ev, ensure_ascii=False, default=str)[:20000] + "\n")
+        if ev["type"] == "usage":
+            turns[0] += 1
+            for k in usage:
+                usage[k] += int(ev.get(k, 0) or 0)
+        elif ev["type"] == "tool":
+            by_id[ev["id"]] = c = {"name": ev["name"], "input": ev["input"], "error": False, "result": ""}
+            calls.append(c)
+        elif ev["type"] == "tool_done" and ev["id"] in by_id:
+            by_id[ev["id"]].update(error=ev["is_error"], result=str(ev["result"])[:2000])
+
+    agent = agent_service.Agent(client=client, notify=lambda m: None, on_event=on_event)
+    agent.approve = None
+    agent.execute = lambda name, args, approve=None: target.call_for_claude(name, args)
+    t0, status, final = time.time(), "ok", ""
+    try:
+        final = agent.ask(task["prompt"])
+    except Exception as e:  # noqa: BLE001
+        name = type(e).__name__
+        status = ("api_error_429" if name == "RateLimitError" else
+                  f"api_error_{name}" if name.endswith("Error") and "anthropic" in type(e).__module__ else "error")
+        final = f"{name}: {e}"
+    finally:
+        log.close()
+    if client_kind == "replay":
+        turns[0] = len(task["ref"]) + 1
+    return {"final": final, "calls": calls, "status": status, "model": used, "turns": turns[0],
+            "cost_usd": 0.0 if client_kind == "replay" else round(cost_usd(used, usage), 6),
+            "seconds": round(time.time() - t0, 1), "tokens": usage}
+
+
 # =========================================================================== chấm
 def grade(task, before, after, run):
     out = []
@@ -217,7 +319,7 @@ def grade(task, before, after, run):
     return out
 
 
-def run_trial(target, task, mode, trial, outdir, model):
+def run_trial(target, task, mode, trial, outdir, model, agent_client="api"):
     tag = f"{task['id']}_{mode}_{trial}"
     target.new_trial(tag)
     if task["seed"]:
@@ -227,6 +329,8 @@ def run_trial(target, task, mode, trial, outdir, model):
         run = solve_scripted(target, task["ref"], task["ref_answer"])
     elif mode == "mutant":
         run = solve_scripted(target, task["mutant"], task["mutant_answer"])
+    elif mode == "agent":
+        run = solve_agent(target, task, os.path.join(outdir, f"{tag}.jsonl"), model, agent_client)
     else:
         target.before_claude()
         run = solve_claude(target, task["prompt"], os.path.join(outdir, f"{tag}.jsonl"), model)
@@ -305,7 +409,9 @@ def main(argv=None):
     from ai_autocad.paths import ensure_utf8_stdio
     ensure_utf8_stdio()
     ap = argparse.ArgumentParser(prog="evals/run.py")
-    ap.add_argument("--mode", choices=["reference", "mutant", "claude"], default="reference")
+    ap.add_argument("--mode", choices=["reference", "mutant", "claude", "agent"], default="reference")
+    ap.add_argument("--agent-client", choices=["api", "replay"], default="api",
+                    help="mode agent: api = Claude API thật (ANTHROPIC_API_KEY); replay = phát lại lời giải tham chiếu")
     ap.add_argument("--target", choices=["fake", "http"], default="fake")
     ap.add_argument("--mcp", help="URL MCP HTTP (target http)")
     ap.add_argument("--new-doc-cmd", default="", help="lệnh shell tạo + kích hoạt bản vẽ mới (target http)")
@@ -321,7 +427,7 @@ def main(argv=None):
         ap.error("--target http cần --mcp")
     want = [x.strip().upper() for x in a.only.split(",") if x.strip()]
     tasks = [t for t in TASKS if not want or any(t["id"] == w or t["id"].startswith(w) for w in want)]
-    k = a.k if a.mode == "claude" else 1
+    k = a.k if a.mode in ("claude", "agent") else 1
     when = time.strftime("%Y-%m-%d_%H%M%S")
     outdir = a.resume or os.path.join(a.out, f"{when}_{a.mode}_{a.target}")
     os.makedirs(outdir, exist_ok=True)
@@ -344,7 +450,7 @@ def main(argv=None):
             if stop or (task["id"], i) in done:
                 continue
             try:
-                tr = run_trial(target, task, a.mode, i, outdir, a.model)
+                tr = run_trial(target, task, a.mode, i, outdir, a.model, a.agent_client)
             except Exception as e:  # noqa: BLE001 - lỗi hạ tầng: ghi lại, không dừng cả bộ
                 tr = {"task": task["id"], "cat": task["cat"], "trial": i, "passed": False, "score": 0.0,
                       "checks": [{"check": "hạ tầng", "ok": False, "detail": f"{type(e).__name__}: {e}"}],
@@ -355,7 +461,7 @@ def main(argv=None):
             print(f"{'PASS' if tr['passed'] else 'FAIL'}  {task['id']}#{i} {task['title']}  "
                   f"({sum(c['ok'] for c in tr['checks'])}/{len(tr['checks'])})"
                   + (f"  trượt: {bad}" if bad else "")
-                  + (f"  [{tr['turns']} lượt, ${tr['cost_usd']:.2f}, {tr['seconds']}s]" if a.mode == "claude" else "")
+                  + (f"  [{tr['turns']} lượt, ${tr['cost_usd']:.2f}, {tr['seconds']}s]" if a.mode in ("claude", "agent") else "")
                   + ("" if tr.get("valid", True) else f"  ⚠ KHÔNG TÍNH ({tr['status']})"),
                   flush=True)
             if str(tr.get("status", "")).startswith("api_error_429"):
@@ -365,7 +471,8 @@ def main(argv=None):
     trials.sort(key=lambda t: (t["task"], t["trial"]))
     from ai_autocad import __version__ as kit_version
     used = sorted({t["model"] for t in trials if t.get("model")})
-    meta = {"mode": a.mode, "target": a.target, "when": when, "model": a.model, "models_used": used,
+    meta = {"mode": a.mode + ("-replay" if a.mode == "agent" and a.agent_client == "replay" else ""),
+            "target": a.target, "when": when, "model": a.model, "models_used": used,
             "complete": not stop, "kit_version": kit_version, "suite_version": SUITE_VERSION,
             "suite_fingerprint": suite_fingerprint()}
     with open(os.path.join(outdir, "results.json"), "w", encoding="utf-8") as f:
@@ -375,7 +482,7 @@ def main(argv=None):
     print(f"\npass@1 {summary['pass_at_1']:.0%} | pass@{k} {summary['pass_at_k']:.0%} | pass^{k} {summary['pass_pow_k']:.0%}"
           f" | check score {summary['check_score']:.0%} | ${summary['cost_usd']:.2f}")
     print(f"Kết quả: {outdir}")
-    if a.mode == "reference":
+    if a.mode == "reference" or (a.mode == "agent" and a.agent_client == "replay"):
         return 0 if summary["pass_pow_k"] == 1.0 else 1
     if a.mode == "mutant":
         caught = sum(1 for t in trials if not t["passed"])

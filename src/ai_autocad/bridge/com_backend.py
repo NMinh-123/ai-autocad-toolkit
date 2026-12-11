@@ -167,6 +167,43 @@ class ComBackend:
                 "modelspace_entities": self._retry(lambda: doc.ModelSpace.Count),
                 "ui_control": self.allow_ui}
 
+    # ------------------------------------------------------------------ Trusted Locations cho thư mục job
+    def _trusted_list(self) -> list[str] | None:
+        try:
+            raw = self._retry(lambda: self._doc().GetVariable("TRUSTEDPATHS"))
+        except Exception:  # noqa: BLE001 - CAD không có biến này (vd bản cũ/khác hãng): không biết
+            return None
+        return [x for x in str(raw or "").split(";") if x.strip()]
+
+    def jobs_trusted(self) -> bool | None:
+        """True nếu thư mục job nằm trong TRUSTEDPATHS (kể cả dạng thư mục cha 'X\\...'); None nếu không đọc được."""
+        lst = self._trusted_list()
+        if lst is None:
+            return None
+        norm = lambda p: os.path.normcase(os.path.normpath(os.path.expandvars(p.strip().rstrip("\\/"))))  # noqa: E731
+        wd = norm(self.workdir)
+        for p in lst:
+            p = p.strip()
+            if p.endswith("..."):
+                base = norm(p[:-3])
+                if wd == base or wd.startswith(base + os.sep):
+                    return True
+            elif norm(p) == wd:
+                return True
+        return False
+
+    def trust_jobs_dir(self) -> dict:
+        """Thêm thư mục job vào TRUSTEDPATHS (lưu vào hồ sơ AutoCAD). CHỈ gọi khi người dùng đã đồng ý."""
+        if self.jobs_trusted():
+            return {"ok": True, "changed": False, "jobs_dir": self.workdir}
+        lst = self._trusted_list()
+        if lst is None:
+            raise RuntimeError("CAD này không cho đọc/ghi TRUSTEDPATHS; hãy thêm thư mục job bằng tay.")
+        new = ";".join(lst + [self.workdir])
+        doc = self._doc()
+        self._retry(lambda: doc.SetVariable("TRUSTEDPATHS", new))
+        return {"ok": bool(self.jobs_trusted()), "changed": True, "jobs_dir": self.workdir}
+
     def run_lisp(self, code: str, timeout: float = 60.0) -> dict:
         job = uuid.uuid4().hex[:10]
         lsp = os.path.join(self.workdir, f"job_{job}.lsp")

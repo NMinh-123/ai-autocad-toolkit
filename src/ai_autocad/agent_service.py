@@ -78,6 +78,7 @@ class Agent:
         self.cancel = threading.Event()
         self.messages: list = []
         self.approve = ask_user
+        self.execute = live_tools.execute_for_claude     # (name, args, approve) -> (content, is_error); eval thay được
 
     def reset(self):
         self.messages = []
@@ -120,7 +121,7 @@ class Agent:
             for c in calls:
                 self.notify(f"→ {c.name}")
                 self.on_event({"type": "tool", "id": c.id, "name": c.name, "input": dict(c.input or {})})
-                content, is_err = live_tools.execute_for_claude(c.name, dict(c.input or {}), approve=self.approve)
+                content, is_err = self.execute(c.name, dict(c.input or {}), approve=self.approve)
                 _collect_flags(content, self._flags)
                 self.on_event({"type": "tool_done", "id": c.id, "name": c.name, "is_error": bool(is_err),
                                "result": content if isinstance(content, str) else "(ảnh chụp màn hình)"})

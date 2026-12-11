@@ -9,6 +9,7 @@
 </head>
 <body>
 <header class="bar">
+  <button id="histBtn" class="icon" title="Lịch sử hội thoại" aria-label="Lịch sử hội thoại">☰</button>
   <div class="brand">AI AutoCAD<span id="demo" class="tag" hidden>demo</span></div>
   <div class="cad">
     <span id="cadDot" class="dot" title="Trạng thái kết nối CAD"></span>
@@ -16,22 +17,42 @@
     <button id="cadRefresh" class="icon" title="Dò lại CAD đang mở" aria-label="Dò lại CAD">↻</button>
   </div>
   <div class="actions">
+    <button id="undoBtn" class="icon" title="Hoàn tác bước vẽ cuối của AI" aria-label="Hoàn tác bước vẽ cuối của AI">↶</button>
     <button id="newChat" class="icon" title="Hội thoại mới" aria-label="Hội thoại mới">＋</button>
-    <button id="settings" class="icon" title="Khoá API" aria-label="Cài đặt khoá API">⚙</button>
+    <button id="settings" class="icon" title="Cài đặt" aria-label="Cài đặt">⚙</button>
   </div>
 </header>
 
-<main id="log" aria-live="polite">
-  <div class="empty" id="empty">
-    <h1>Vẽ bằng lời</h1>
-    <p>Mô tả việc cần làm, AI điều khiển bản vẽ đang mở trong CAD. Mỗi lần vẽ là một bước Undo.</p>
-    <div class="examples">
-      <button class="ex">Vẽ lưới trục 3 trục dọc cách 6000, 2 trục ngang cách 5000 tại gốc toạ độ</button>
-      <button class="ex">Đếm số cột trên layer S-COLS</button>
-      <button class="ex">Vẽ mặt cắt dầm 220x400 có 4 thanh Ø16 tại điểm tôi chọn</button>
+<div id="updateBar" class="banner info" hidden>
+  <span id="updateText"></span>
+  <button id="updateOpen" class="ghost small">Xem bản mới</button>
+  <button id="updateClose" class="ghost small" aria-label="Đóng">✕</button>
+</div>
+
+<div id="trustBar" class="banner info" hidden>
+  <span>AutoCAD chưa tin cậy thư mục job <code id="jobsDir"></code>, nên sẽ hỏi bảo mật mỗi lần AI vẽ.</span>
+  <button id="trustBtn" class="ghost small">Thêm vào Trusted Locations</button>
+</div>
+
+<div class="body">
+  <aside id="hist" class="hist" hidden aria-label="Lịch sử">
+    <div class="histHead"><strong>Lịch sử</strong><button id="histClose" class="icon small" aria-label="Đóng lịch sử">✕</button></div>
+    <ul id="histList"></ul>
+    <p id="histEmpty" class="muted">Chưa có hội thoại nào.</p>
+  </aside>
+
+  <main id="log" aria-live="polite">
+    <div class="empty" id="empty">
+      <h1>Vẽ bằng lời</h1>
+      <p>Mô tả việc cần làm, AI điều khiển bản vẽ đang mở trong CAD. Mỗi lần vẽ là một bước Undo; nút ↶ hoàn tác bước cuối của AI.</p>
+      <div class="examples">
+        <button class="ex">Vẽ lưới trục 3 trục dọc cách 6000, 2 trục ngang cách 5000 tại gốc toạ độ</button>
+        <button class="ex">Đếm số cột trên layer S-COLS</button>
+        <button class="ex">Vẽ mặt cắt dầm 220x400 có 4 thanh Ø16 tại điểm tôi chọn</button>
+      </div>
     </div>
-  </div>
-</main>
+  </main>
+</div>
 
 <footer class="composer">
   <div class="meta"><span id="status">Sẵn sàng</span><span id="usage"></span></div>
@@ -41,20 +62,35 @@
   </div>
 </footer>
 
-<dialog id="keyDlg">
-  <form id="keyForm">
-    <h2>Khoá API Anthropic</h2>
-    <p class="muted">Ứng dụng gọi Claude bằng khoá của bạn (tạo tại console.anthropic.com). Khoá không ghi ra file hay log.
-      Có gói Claude (Pro/Max)? Gói không dùng được trong ứng dụng bên thứ ba; hãy dùng Claude Desktop hoặc Claude Code
-      với MCP server của kit.</p>
+<dialog id="setDlg">
+  <form id="setForm">
+    <h2>Cài đặt</h2>
+
+    <h3>Khoá API Anthropic</h3>
+    <p class="muted">Ứng dụng gọi Claude bằng khoá của bạn (tạo tại console.anthropic.com). Khoá không ghi ra file hay log.</p>
     <p id="keySrc" class="muted"></p>
-    <input id="keyIn" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" aria-label="Khoá API">
+    <input id="keyIn" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-… (để trống nếu không đổi)" aria-label="Khoá API">
     <label class="chk"><input id="keyRemember" type="checkbox" checked> Nhớ khoá (Windows Credential Manager)</label>
-    <p id="keyMsg" class="muted"></p>
+    <button type="button" id="keyForget" class="ghost small">Xoá khoá đã lưu</button>
+
+    <h3>Model và chi phí</h3>
+    <label class="field">Model <select id="modelSel"></select></label>
+    <label class="field">Trần chi phí mỗi hội thoại (USD, 0 = không giới hạn)
+      <input id="capIn" type="number" min="0" max="1000" step="0.5"></label>
+    <p class="muted">Chi phí là ước tính theo bảng giá API; hoá đơn thật xem trong Console.</p>
+    <label class="chk"><input id="updIn" type="checkbox"> Tự kiểm tra bản mới trên GitHub khi mở ứng dụng</label>
+
+    <h3>Dùng gói Claude (Pro/Max) của bạn</h3>
+    <p class="muted">Gói Claude không dùng được trong ứng dụng bên thứ ba. Thay vào đó, Claude Desktop hoặc Claude Code
+      (đăng nhập bằng gói của bạn) điều khiển CAD qua MCP server của kit.</p>
+    <button type="button" id="cdInstall" class="ghost small">Thêm vào Claude Desktop</button>
+    <p class="muted">Claude Code: chạy lệnh</p>
+    <pre id="ccCmd" class="cmd"></pre>
+
+    <p id="setMsg" class="muted" role="status"></p>
     <div class="dlgBtns">
-      <button type="button" id="keyForget" class="ghost">Xoá khoá đã lưu</button>
       <span class="grow"></span>
-      <button type="button" id="keyCancel" class="ghost">Đóng</button>
+      <button type="button" id="setCancel" class="ghost">Đóng</button>
       <button type="submit" class="primary">Lưu</button>
     </div>
   </form>
