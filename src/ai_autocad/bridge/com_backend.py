@@ -207,7 +207,47 @@ class ComBackend:
              "AcDbDiametricDimension": "DIMENSION", "AcDb2LineAngularDimension": "DIMENSION", "AcDbOrdinateDimension": "DIMENSION",
              "AcDbXline": "XLINE", "AcDbRay": "RAY", "AcDbTable": "ACAD_TABLE", "AcDbWipeout": "WIPEOUT"}
 
-    def list_entities(self, layer: str | None = None, limit: int = 100) -> dict:
+    def _geom(self, e, typ: str) -> dict:
+        """Hình học chi tiết qua COM (detail=True), cùng định dạng với geometry.from_ezdxf."""
+        from . import geometry as g
+        r = self._retry
+        try:
+            # pywin32 early-bound bọc Item() thành IAcadEntity (không có StartPoint, Coordinates...): chuyển sang
+            # IDispatch động để đọc thuộc tính riêng của từng loại (đã gặp trên AutoCAD 2027)
+            from win32com.client import dynamic
+            e = dynamic.Dispatch(e._oleobj_)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if typ == "LINE":
+                return {"start": g.pt(r(lambda: e.StartPoint)), "end": g.pt(r(lambda: e.EndPoint))}
+            if typ in ("CIRCLE", "ARC"):
+                out = {"center": g.pt(r(lambda: e.Center)), "radius": round(float(r(lambda: e.Radius)), 3)}
+                if typ == "ARC":
+                    import math
+                    out["start_angle"] = round(math.degrees(r(lambda: e.StartAngle)), 3)
+                    out["end_angle"] = round(math.degrees(r(lambda: e.EndAngle)), 3)
+                return out
+            if typ == "TEXT":
+                h72, v73 = g.COM_ALIGN.get(int(r(lambda: e.Alignment)), (0, 0))
+                ap = r(lambda: e.TextAlignmentPoint) if (h72, v73) != (0, 0) else None
+                return g.text_fields(r(lambda: e.TextString), r(lambda: e.Height), r(lambda: e.InsertionPoint), ap,
+                                     h72, v73)
+            if typ == "MTEXT":
+                return {"text": r(lambda: e.TextString), "height": round(float(r(lambda: e.Height)), 3),
+                        "just": "MTEXT", "anchor": g.pt(r(lambda: e.InsertionPoint))}
+            if typ == "LWPOLYLINE":
+                c = list(r(lambda: e.Coordinates))
+                return {"points": [g.pt(c[i:i + 2]) for i in range(0, len(c) - 1, 2)], "closed": bool(r(lambda: e.Closed))}
+            if typ == "INSERT":
+                return {"block": r(lambda: e.EffectiveName), "insert": g.pt(r(lambda: e.InsertionPoint))}
+            if typ == "DIMENSION":
+                return {"measurement": round(float(r(lambda: e.Measurement)), 3)}
+        except Exception:  # noqa: BLE001 - CAD khác thiếu thuộc tính: bỏ qua chi tiết
+            return {}
+        return {}
+
+    def list_entities(self, layer: str | None = None, limit: int = 100, detail: bool = False) -> dict:
         doc = self._doc()
         ms = self._retry(lambda: doc.ModelSpace)
         n = self._retry(lambda: ms.Count)
@@ -227,8 +267,11 @@ class ComBackend:
                 bbox = [[round(mn[0], 2), round(mn[1], 2)], [round(mx[0], 2), round(mx[1], 2)]]
             except Exception:  # noqa: BLE001 - vài loại đối tượng không có khung bao
                 bbox = None
-            out.append({"handle": self._retry(lambda: e.Handle), "type": self._TYPE.get(obj, obj.replace("AcDb", "").upper()),
-                        "layer": lay, "bbox": bbox})
+            typ = self._TYPE.get(obj, obj.replace("AcDb", "").upper())
+            item = {"handle": self._retry(lambda: e.Handle), "type": typ, "layer": lay, "bbox": bbox}
+            if detail:
+                item.update(self._geom(e, typ))
+            out.append(item)
         return {"total": total, "returned": len(out), "entities": out}
 
     def get_vars(self, names: list[str]) -> dict:

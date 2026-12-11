@@ -17,3 +17,6 @@ venv/
 
 # ảnh chụp do kiểm thử Windows sinh ra
 tests/windows/*.png
+
+# kết quả chạy eval (transcript có thể dài)
+evals/results/

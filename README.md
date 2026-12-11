@@ -4,7 +4,7 @@
 
 <img src="docs/images/nha_pho_5x12.png" alt="Bản vẽ mặt bằng nhà phố 5x12m do kit sinh ra" width="320" align="right">
 
-> Trạng thái: **0.1.5, thử nghiệm.** Đã kiểm thử: Linux (90/90, AutoCAD giả lập, gồm MCP qua HTTP có token); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (20/20 + duyệt/hoàn tác 6/6)**; **Windows 11 + ZWCAD 2026 thật (20/20 + 6/6)**. Hãy thử trên bản sao bản vẽ trước.
+> Trạng thái: **0.1.6, thử nghiệm.** Bộ eval 24 tác vụ (Claude thật trên AutoCAD 2027, k=3: pass^3 96%). Đã kiểm thử: Linux (92/92, AutoCAD giả lập, gồm MCP qua HTTP có token); Windows 11 + AutoCAD COM giả lập (19/19); **Windows 11 + AutoCAD 2027 thật (20/20 + duyệt/hoàn tác 6/6)**; **Windows 11 + ZWCAD 2026 thật (20/20 + 6/6)**. Hãy thử trên bản sao bản vẽ trước.
 
 ---
 
@@ -123,7 +123,7 @@ ai-autocad draw --prompt "Nhà phố 5x12m: khách, bếp, 2 ngủ, WC" --out ou
 | Sinh bản vẽ (DSL) | `get_spec_schema`, `validate_spec`, `build_drawing`, `preview_drawing`, `inspect_dxf` |
 | LISP do AI viết | `get_lisp_std`, `lint_lisp`, `harden_lisp` |
 | Tiêu chuẩn CAD | `check_cad_standard`, `make_fix_lisp` |
-| **Điều khiển AutoCAD đang mở** | `acad_status`, `acad_run_lisp`, `acad_undo_last`, `acad_get_vars`, `acad_list_entities`, `acad_pick_point`, `acad_screenshot`, `acad_draw_plan` |
+| **Điều khiển AutoCAD đang mở** | `acad_status`, `acad_run_lisp`, `acad_undo_last`, `acad_get_vars`, `acad_list_entities` (`detail=true`: hình học để tự đo), `acad_pick_point`, `acad_screenshot`, `acad_draw_plan` |
 | Chuột/phím thật (cho hộp thoại; chỉ khi `AI_CAD_ALLOW_UI=1`) | `acad_ui_click`, `acad_ui_type` (`escape_first`, `to_command_line` cho dòng lệnh nổi của AutoCAD 2026+) |
 
 **An toàn:**
@@ -186,6 +186,11 @@ python tests\windows\run_real_undo.py          # Windows + CAD thật: duyệt t
 
 ```bash
 AI_CAD_MCP_TOKEN=<token> python tests/agent/hard_scenarios.py --mcp http://<máy-CAD>:8765/mcp --new-doc-cmd "<lệnh tạo bản vẽ mới>"   # Claude thật + CAD thật, 5 tình huống khó
+```
+
+Bộ eval (24 tác vụ vẽ, chấm bằng hình học thật, báo pass@k/pass^k): xem [evals/README.md](evals/README.md).
+```bash
+python evals/run.py --mode reference
 ```
 
 Hai lệnh Windows phải chạy trong phiên desktop (không chạy qua SSH/dịch vụ), vì COM giữa các tiến trình, cửa sổ và chụp màn hình đều gắn với phiên đăng nhập.

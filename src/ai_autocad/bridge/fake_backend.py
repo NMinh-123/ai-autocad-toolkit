@@ -69,9 +69,13 @@ class _Fn:
 class FakeBackend:
     name = "fake"
 
-    def __init__(self, dxf_path: str | None = None):
-        self.dxf_path = dxf_path or os.path.join(tempfile.gettempdir(), "ai_cad_fake.dxf")
-        self.doc = ezdxf.new("R2018", setup=True)
+    def __init__(self, dxf_path: str | None = None, load: bool = False):
+        self.dxf_path = dxf_path or os.environ.get("AI_CAD_FAKE_DXF") or os.path.join(tempfile.gettempdir(), "ai_cad_fake.dxf")
+        # AI_CAD_FAKE_DXF (hoặc load=True) trỏ tới file có sẵn, vd bản vẽ mồi của bộ eval → mở file đó
+        if (load or (not dxf_path and os.environ.get("AI_CAD_FAKE_DXF"))) and os.path.isfile(self.dxf_path):
+            self.doc = ezdxf.readfile(self.dxf_path)
+        else:
+            self.doc = ezdxf.new("R2018", setup=True)
         self.msp = self.doc.modelspace()
         self.std = load_standard()
         self.globals: dict = {"t": True, "nil": None, "pi": math.pi}
@@ -106,6 +110,26 @@ class FakeBackend:
 
     def prompt(self, text: str) -> None:
         self.prompts.append(text)
+
+    def list_entities(self, layer: str | None = None, limit: int = 100, detail: bool = False) -> dict:
+        from ezdxf import bbox as _bbox
+        from .geometry import from_ezdxf
+        want = layer.upper() if layer else None
+        total, out = 0, []
+        for e in self.msp:
+            if want and e.dxf.layer.upper() != want:
+                continue
+            total += 1
+            if len(out) >= limit:
+                continue
+            b = _bbox.extents([e], fast=True)
+            item = {"handle": e.dxf.handle, "type": e.dxftype(), "layer": e.dxf.layer,
+                    "bbox": [[round(b.extmin.x, 2), round(b.extmin.y, 2)], [round(b.extmax.x, 2), round(b.extmax.y, 2)]]
+                    if b.has_data else None}
+            if detail:
+                item.update(from_ezdxf(e))
+            out.append(item)
+        return {"total": total, "returned": len(out), "entities": out}
 
     def undo_fingerprint(self):
         hs = [int(e.dxf.handle, 16) for e in self.msp]
@@ -519,7 +543,23 @@ class FakeBackend:
             e = self.doc.entitydb.get(h)
             if e is None:
                 return None
-            return [(-1, h), (0, e.dxftype()), (5, h), (8, e.dxf.layer)]
+            out = [(-1, h), (0, e.dxftype()), (5, h), (8, e.dxf.layer)]
+            d, t = e.dxf, e.dxftype()
+            p3 = lambda v: [float(v[0]), float(v[1]), float(v[2]) if len(v) > 2 else 0.0]  # noqa: E731
+            if d.hasattr("color"):
+                out.append((62, d.color))
+            if t == "LINE":
+                out += [(10, p3(d.start)), (11, p3(d.end))]
+            elif t in ("CIRCLE", "ARC"):
+                out += [(10, p3(d.center)), (40, float(d.radius))]
+            elif t == "TEXT":
+                out += [(1, d.text), (7, d.style), (10, p3(d.insert)), (40, float(d.height)),
+                        (72, d.get("halign", 0)), (73, d.get("valign", 0)),
+                        (11, p3(d.align_point) if d.hasattr("align_point") else p3(d.insert))]
+            elif t == "LWPOLYLINE":
+                pts = e.get_points("xy")
+                out += [(90, len(pts)), (70, 1 if e.closed else 0)] + [(10, [float(x), float(y)]) for x, y in pts]
+            return out
 
         def getbbox(obj, mn_sym, mx_sym):
             from ezdxf import bbox
@@ -539,6 +579,33 @@ class FakeBackend:
                 if d[8] not in self.doc.layers:
                     self.doc.layers.add(d[8])
                 e.dxf.layer = d[8]
+            t = e.dxftype()
+            if 62 in d:
+                e.dxf.color = int(d[62])
+            if t == "LINE":
+                if 10 in d:
+                    e.dxf.start = tuple(d[10])
+                if 11 in d:
+                    e.dxf.end = tuple(d[11])
+            elif t in ("CIRCLE", "ARC"):
+                if 10 in d:
+                    e.dxf.center = tuple(d[10])
+                if 40 in d:
+                    e.dxf.radius = float(d[40])
+            elif t == "TEXT":
+                for code, attr in ((1, "text"), (40, "height"), (7, "style"), (72, "halign"), (73, "valign")):
+                    if code in d:
+                        setattr(e.dxf, attr, d[code])
+                if 10 in d:
+                    e.dxf.insert = tuple(d[10])
+                if 11 in d:
+                    e.dxf.align_point = tuple(d[11])
+            elif t == "LWPOLYLINE":
+                pts = [it[1] for it in lst if isinstance(it, (tuple, list)) and len(it) == 2 and it[0] == 10]
+                if pts:
+                    e.set_points([(float(p[0]), float(p[1])) for p in pts], format="xy")
+                if 70 in d:
+                    e.closed = bool(int(d[70]) & 1)
             return lst
 
         def getstring(*v):
