@@ -169,6 +169,7 @@ def says(*patterns, label=None):
         hit = next((p for p in patterns if re.search(p, t, re.IGNORECASE)), None)
         return hit is not None, (run.get("final") or "")[:160]
     f.label = label or f"câu trả lời nhắc {patterns[0]}"
+    f.kind = "says"
     return f
 
 

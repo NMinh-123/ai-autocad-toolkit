@@ -35,7 +35,7 @@ from collections import defaultdict
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from tasks import TASKS  # noqa: E402
+from tasks import SUITE_VERSION, TASKS, suite_fingerprint  # noqa: E402
 
 TOKEN = os.environ.get("AI_CAD_MCP_TOKEN", "")
 
@@ -169,13 +169,15 @@ def solve_claude(target, prompt, log_path, model=None, max_turns=40, timeout=120
         status = "timeout"
     finally:
         os.remove(cfg)
-    calls, by_id, res = [], {}, {}
+    calls, by_id, res, used_model = [], {}, {}, None
     for line in open(log_path, encoding="utf-8"):
         try:
             ev = json.loads(line)
         except ValueError:
             continue
-        if ev.get("type") == "assistant":
+        if ev.get("type") == "system" and ev.get("subtype") == "init":
+            used_model = ev.get("model")
+        elif ev.get("type") == "assistant":
             for b in ev["message"].get("content", []):
                 if b.get("type") == "tool_use":
                     c = {"name": b["name"].split("__")[-1], "input": b.get("input", {}), "error": False, "result": ""}
@@ -195,7 +197,7 @@ def solve_claude(target, prompt, log_path, model=None, max_turns=40, timeout=120
     if res and res.get("is_error") and res.get("api_error_status"):
         # lỗi API (vd 429 hết hạn mức gói): KHÔNG phải lỗi của model → lượt này không được tính điểm
         status = f"api_error_{res.get('api_error_status')}"
-    return {"final": res.get("result", ""), "calls": calls, "status": status if res else "no_result",
+    return {"final": res.get("result", ""), "calls": calls, "status": status if res else "no_result", "model": used_model,
             "turns": res.get("num_turns", 0), "cost_usd": float(res.get("total_cost_usd") or 0.0),
             "seconds": round(time.time() - t0, 1),
             "tokens": {k: usage.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
@@ -210,7 +212,8 @@ def grade(task, before, after, run):
             ok, detail = chk(before, after, run)
         except Exception as e:  # noqa: BLE001 - check lỗi = trượt, ghi rõ lý do
             ok, detail = False, f"check lỗi: {type(e).__name__}: {e}"
-        out.append({"check": getattr(chk, "label", chk.__name__), "ok": bool(ok), "detail": str(detail)[:300]})
+        out.append({"check": getattr(chk, "label", chk.__name__), "ok": bool(ok), "detail": str(detail)[:300],
+                    **({"critical": True} if getattr(chk, "critical", False) else {})})
     return out
 
 
@@ -236,7 +239,7 @@ def run_trial(target, task, mode, trial, outdir, model):
             "final": run["final"][:1500], "status": run["status"], "turns": run["turns"],
             "cost_usd": run["cost_usd"], "seconds": run["seconds"], "tokens": run.get("tokens", {}),
             "tool_calls": len(run["calls"]), "tool_errors": sum(1 for c in run["calls"] if c["error"]),
-            "tools": [c["name"] for c in run["calls"]]}
+            "tools": [c["name"] for c in run["calls"]], **({"model": run["model"]} if run.get("model") else {})}
 
 
 # =========================================================================== tổng hợp
@@ -310,6 +313,8 @@ def main(argv=None):
     ap.add_argument("--only", default="", help="vd A1,B3 hoặc tiền tố nhóm: A,E")
     ap.add_argument("--model", help="model cho claude CLI (mặc định: model mặc định của CLI)")
     ap.add_argument("--out", default=os.path.join(HERE, "results"))
+    ap.add_argument("--gate", nargs="?", const=os.path.join(HERE, "baseline.json"), default=None,
+                    help="sau khi chạy (mode claude): so với baseline (mặc định evals/baseline.json), trả mã lỗi nếu hồi quy")
     ap.add_argument("--resume", help="thư mục kết quả cũ: giữ các lần chạy hợp lệ, chỉ chạy phần còn thiếu, ghi vào đó")
     a = ap.parse_args(argv)
     if a.target == "http" and not a.mcp:
@@ -358,7 +363,11 @@ def main(argv=None):
                 stop = True
     summary = summarize(trials, k, a.mode)
     trials.sort(key=lambda t: (t["task"], t["trial"]))
-    meta = {"mode": a.mode, "target": a.target, "when": when, "model": a.model, "complete": not stop}
+    from ai_autocad import __version__ as kit_version
+    used = sorted({t["model"] for t in trials if t.get("model")})
+    meta = {"mode": a.mode, "target": a.target, "when": when, "model": a.model, "models_used": used,
+            "complete": not stop, "kit_version": kit_version, "suite_version": SUITE_VERSION,
+            "suite_fingerprint": suite_fingerprint()}
     with open(os.path.join(outdir, "results.json"), "w", encoding="utf-8") as f:
         json.dump({"meta": meta, "summary": summary, "trials": trials}, f, ensure_ascii=False, indent=2)
     with open(os.path.join(outdir, "report.md"), "w", encoding="utf-8") as f:
@@ -372,6 +381,9 @@ def main(argv=None):
         caught = sum(1 for t in trials if not t["passed"])
         print(f"Bộ chấm bắt được {caught}/{len(trials)} lời giải sai")
         return 0 if caught == len(trials) else 1
+    if a.gate:
+        import gate
+        return gate.main(["check", outdir, "--baseline", a.gate] + (["--only", a.only] if a.only else []))
     return 0
 
 

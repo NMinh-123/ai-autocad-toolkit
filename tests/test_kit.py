@@ -168,6 +168,68 @@ def test_eval_graders(tmp):
         check(f"eval ({mode}): {label}", r.returncode == 0, (r.stdout + r.stderr)[-300:])
 
 
+def test_eval_gate(tmp):
+    """Ngưỡng hồi quy: dựng kết quả giả theo baseline đã commit, kiểm tra đạt / hồi quy / bất biến / thiếu / đổi bộ eval."""
+    import contextlib
+    import io
+    import json as _j
+    ev = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "evals")
+    sys.path.insert(0, ev)
+    import gate
+    import tasks as T
+    base_path = os.path.join(ev, "baseline.json")
+    base = _j.load(open(base_path, encoding="utf-8"))
+    check("gate: baseline.json khớp dấu vân tay bộ eval hiện tại (đổi tasks → tăng SUITE_VERSION + baseline mới)",
+          base["suite_fingerprint"] == T.suite_fingerprint(), f"{base['suite_fingerprint']} vs {T.suite_fingerprint()}")
+    check("gate: baseline đủ mọi tác vụ, k≥3", set(base["tasks"]) == {t["id"] for t in T.TASKS}
+          and all(r["n"] >= 3 for r in base["tasks"].values()))
+
+    def make(name, fail=(), crit=(), drop=(), fp=None):
+        d = os.path.join(tmp, "gate_" + name)
+        os.makedirs(d, exist_ok=True)
+        trials = []
+        for t in T.TASKS:
+            if t["id"] in drop:
+                continue
+            n_pass = round(base["tasks"][t["id"]]["pass_rate"] * 3)
+            for i in range(3):
+                ok = i < n_pass and t["id"] not in fail
+                checks = [{"check": c.label, "ok": ok, "detail": ""} for c in t["checks"]]
+                if not ok:      # trượt check câu trả lời, giữ bất biến
+                    for c, cd in zip(t["checks"], checks):
+                        cd["ok"] = getattr(c, "critical", False)
+                    if all(cd["ok"] for cd in checks):
+                        checks[-1]["ok"] = False
+                if (t["id"], i) in crit:
+                    cd = next(cd for c, cd in zip(t["checks"], checks) if getattr(c, "critical", False))
+                    cd["ok"] = False
+                trials.append({"task": t["id"], "cat": t["cat"], "trial": i, "passed": all(c["ok"] for c in checks),
+                               "valid": True, "status": "ok", "score": sum(c["ok"] for c in checks) / len(checks),
+                               "checks": checks, "turns": 6, "cost_usd": 0.18, "tool_calls": 4, "tool_errors": 0,
+                               "model": base["models"][0]})
+        meta = {"mode": "claude", "target": "http", "suite_fingerprint": fp or T.suite_fingerprint(), "kit_version": "x"}
+        _j.dump({"meta": meta, "trials": trials}, open(os.path.join(d, "results.json"), "w", encoding="utf-8"))
+        return d
+
+    def rc(*args):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = gate.main(["check", *args, "--baseline", base_path])
+        return code, out.getvalue()
+
+    code, out = rc(make("same"))
+    check("gate: kết quả bằng baseline → ĐẠT (0)", code == 0, out[-300:])
+    code, out = rc(make("flake", fail=("B4",)))
+    check("gate: 1 tác vụ trượt cả 3 lần → HỒI QUY (1)", code == 1 and "tác vụ B4" in out, out[-300:])
+    code, out = rc(make("crit", crit=(("D2", 0),)))
+    check("gate: 1 lần sửa bản vẽ chỉ-đọc → VI PHẠM BẤT BIẾN (1)", code == 1 and "BẤT BIẾN" in out, out[-300:])
+    code, out = rc(make("missing", drop=("F1",)))
+    check("gate: thiếu tác vụ → KHÔNG SO ĐƯỢC (2)", code == 2 and "F1" in out, out[-300:])
+    code, out = rc(make("oldsuite", fp="0000000000000000"))
+    check("gate: kết quả chạy trên bộ eval khác → KHÔNG SO ĐƯỢC (2)", code == 2, out[-300:])
+    code, out = rc(make("partial", drop=tuple(t["id"] for t in T.TASKS if t["id"] != "E1")), "--only", "E1")
+    check("gate: --only E1 so riêng một tác vụ", code == 0, out[-300:])
+
+
 # --------------------------------------------------------------------------- 1c. kho token
 def test_tokens(tmp):
     from ai_autocad import auth
@@ -407,6 +469,7 @@ def main():
         test_lisp_gate()
         test_injection_flag()
         test_approval_and_undo()
+        test_eval_gate(tmp)
         test_tokens(tmp)
         test_eval_graders(tmp)
         test_dsl_and_standard(tmp)
