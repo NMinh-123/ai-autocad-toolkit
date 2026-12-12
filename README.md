@@ -83,6 +83,13 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 nén. Máy cần WebView2 Runtime (có sẵn trên Windows 10/11 cập nhật). Exe chưa ký số nên SmartScreen cảnh báo khi chạy lần
 đầu (More info > Run anyway).
 
+**Cài bằng winget** (khi gói `NMinh-123.AIAutoCAD` đã được duyệt vào kho winget của Microsoft):
+```bash
+winget install NMinh-123.AIAutoCAD
+```
+Exe chưa ký số nên Microsoft Defender SmartScreen có thể chặn bộ cài khi cài qua winget: chọn **More info > Run
+anyway**, hoặc dùng `setup.exe` tải từ trang Releases. Manifest nằm trong `packaging/winget/`.
+
 **Hoặc cài bằng pip:**
 ```bash
 pip install "ai-autocad-toolkit[app] @ git+https://github.com/NMinh-123/ai-autocad-toolkit.git"
@@ -226,6 +233,7 @@ src/ai_autocad/
 └── examples/            spec mẫu, LISP mẫu (tốt/xấu), DXF giả lập
 packaging/windows/       build.ps1 (PyInstaller onedir + zip), install.ps1/uninstall.ps1, AI-AutoCAD.iss (Inno Setup),
                          app_entry.py, make_icon.py
+packaging/winget/        manifest winget (schema 1.28) cho microsoft/winget-pkgs
 ```
 
 ## Kiểm thử
